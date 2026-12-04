@@ -5,6 +5,7 @@ const NODE_GLOBALS = Object.fromEntries(
   [
     'AbortController',
     'URL',
+    'Request',
     'Response',
     'global',
     'Buffer',
@@ -14,6 +15,7 @@ const NODE_GLOBALS = Object.fromEntries(
     'fetch',
     'performance',
     'process',
+    'structuredClone',
     'setInterval',
     'setTimeout',
   ].map((name) => [name, 'readonly'])

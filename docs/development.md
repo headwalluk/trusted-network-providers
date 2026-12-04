@@ -117,8 +117,14 @@ this directory and code comments point here.
 - Test names describe behaviour. Fixtures use documentation ranges (`192.0.2.0/24`,
   `2001:db8::/32`) wherever a real provider address isn't the point of the test
 - Provider tests use each provider's own `testAddresses`
-- Some suites call `reloadAll()` against the live Stripe endpoints and DNS. They need network
-  access and can time out on a slow connection
+- The suite makes no network calls. `test/helpers/network-fakes.js`, a Jest setup file, replaces
+  `fetch` and `dns.resolveTxt` with fakes answering from `test/fixtures/` (the Stripe IP lists and
+  the SPF chains for Google Workspace and Mailgun). Any other URL or host fails as a dead network
+  would. Refresh the fixtures as described in [test/fixtures/README.md](../test/fixtures/README.md)
+- `npm run test:live` runs the provider test-address suites against the real endpoints and DNS.
+  It isn't part of `npm run check`; run it before a release, or when a provider's source changes
+- `test/docs-registry.test.js` fails when the table in [providers.md](providers.md) and the
+  registry disagree, including on order
 
 ## Releases
 

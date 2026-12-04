@@ -50,12 +50,16 @@ are hardcoded ranges, not DNS lookups.
 **DNS responses are not cryptographically verified** — they could be spoofed via
 DNS poisoning.
 
+A DNSSEC-validating resolver does not help here: neither `google.com` nor
+`mailgun.org` is signed, so their answers are returned unvalidated.
+
 Mitigations:
 
-1. Use DNSSEC-validating resolvers (e.g., `1.1.1.1`, `8.8.8.8`)
-2. Drop them — `deleteProvider('Google Workspace')` and
+1. Drop them — `deleteProvider('Google Workspace')` and
    `deleteProvider('Mailgun')` — and no runtime DNS lookup happens at all
-3. In high-security environments, rely on the bundled and static providers only
+2. Resolve through a resolver you control, set with `dns.setServers()`
+3. Pin a reviewed copy of the ranges as a static provider of your own
+4. Alert when a reload changes a provider's range count sharply
 
 Note that `./scripts/update-assets.sh` does **not** cover this: it refreshes the
 bundled assets, and Google Workspace is not one of them.

@@ -21,3 +21,5 @@ CHANGELOG.md
 
 # HISP page working copies (local only)
 .hisp/
+# Captured API and DNS responses, kept byte-exact
+test/fixtures/*.json

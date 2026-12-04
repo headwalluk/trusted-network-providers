@@ -1,15 +1,49 @@
 # DNS Security Guide
 
-This guide helps you understand and mitigate DNS security risks when using trusted-network-providers.
+Two built-in providers, **Google Workspace** and **Mailgun**, build their IP ranges from DNS SPF
+records each time `reloadAll()` runs. Every other provider is static, a bundled asset with a
+checked SHA-256, or fetched over HTTPS. This guide covers what can go wrong with those DNS lookups
+and what actually reduces the risk.
 
-## Quick Start: Securing DNS-Based Providers
+## The risk
 
-If you're using the Google Workspace or Mailgun providers, follow these steps.
+A forged DNS answer (cache poisoning, or a compromised resolver on the path) could add an
+attacker's ranges to Google Workspace or Mailgun. Their addresses would then pass `isTrusted()`
+until the next successful reload.
 
-### For Production (Recommended)
+What the library already does:
 
-Point the host at a DNSSEC-validating resolver (below), or drop the provider
-entirely if you don't need it:
+- A reload that resolves no ranges, or leaves any `include:` unresolved, is rejected. The previous
+  data stays in place, and `reload:error` is emitted
+- SPF resolution stops at RFC 7208's limit of 10 DNS lookups
+- Results are not cached across restarts; each reload asks DNS again
+
+None of this can detect a well-formed forged record. That needs one of the measures below.
+
+## DNSSEC does not protect these lookups
+
+A DNSSEC-validating resolver protects only answers from signed zones. As of December 2026
+**neither `google.com` nor `mailgun.org` is DNSSEC-signed**. Neither has a DS record, so a
+validating resolver classes their answers as insecure and returns them unchecked. Switching to
+`1.1.1.1`, `8.8.8.8` or `9.9.9.9` for validation therefore changes nothing for these two
+providers.
+
+Check the current position yourself. An empty answer means the zone is unsigned:
+
+```bash
+dig +short DS google.com
+dig +short DS mailgun.org
+```
+
+Node's `node:dns` resolver does not validate DNSSEC itself, and the library does not look at the
+AD flag. If either zone is signed in future, a validating resolver that you trust becomes useful
+for that provider.
+
+## What does help
+
+### 1. Drop the providers you don't need
+
+With both unregistered, the library makes no DNS queries at all:
 
 ```javascript
 trustedProviders.loadDefaultProviders();
@@ -18,455 +52,104 @@ trustedProviders.deleteProvider('Mailgun');
 await trustedProviders.reloadAll();
 ```
 
-With it unregistered, the library makes no DNS queries at all — every remaining
-provider is static or fetched over HTTPS.
+### 2. Resolve through a resolver you control
 
-> **`./scripts/update-assets.sh` does not help here.** It refreshes the bundled
-> assets listed in [providers.md](providers.md), and the SPF-based providers are
-> not among them. Bundling their data would take the work sketched under
-> _Solution 1_ below, which is a proposal, not something the package does today.
-
-### For Development
-
-Use DNSSEC-validating DNS resolvers:
-
-```bash
-# Configure Cloudflare DNS (recommended)
-echo "nameserver 1.1.1.1" | sudo tee /etc/resolv.conf
-echo "nameserver 1.0.0.1" | sudo tee -a /etc/resolv.conf
-```
-
----
-
-## Understanding the Risk
-
-### What Providers Are Affected?
-
-Only providers that use DNS SPF lookups:
-
-- ✅ **Google Workspace** - Uses DNS
-- ✅ **Mailgun** - Uses DNS
-
-These providers are NOT affected:
-
-- ❌ **Googlebot** - Uses bundled JSON (checksummed)
-- ❌ **Stripe** - Uses HTTPS API (certificate validated)
-- ❌ **Cloudflare** - Hardcoded ranges
-- ❌ **BunnyNet** - Uses bundled JSON (checksummed)
-- ❌ All other providers - Use HTTPS or static data
-
-### What Could Go Wrong?
-
-**Scenario:** DNS poisoning attack injects fake IP ranges
-
-**Before attack:**
+A caching resolver on the host or in your own network (Unbound, for example) is the shortest
+path to defend. It is a harder target for off-path poisoning than a shared upstream. Point the
+library's lookups at it from the host application:
 
 ```javascript
-const provider = trustedProviders.getTrustedProvider('35.190.247.1');
-console.log(provider); // "Google Workspace" ✅ Correct
+import dns from 'node:dns/promises';
+
+dns.setServers(['127.0.0.1']);
 ```
 
-**After attack (DNS poisoned):**
+`dns.setServers()` applies to the whole process: it changes every `dns.resolve*()` call, though
+not `dns.lookup()` or the hostname lookups behind `fetch()`. Don't edit `/etc/resolv.conf` for
+this. Hosts running systemd-resolved or NetworkManager rewrite it, and the change affects every
+program on the host.
+
+### 3. Pin a reviewed copy
+
+To make no DNS queries at run time but keep the ranges, resolve once, review the result, and
+register it as a static provider of your own:
 
 ```javascript
-const provider = trustedProviders.getTrustedProvider('198.51.100.1');
-console.log(provider); // "Google Workspace" ❌ Attacker's IP!
-```
-
-**Impact:** Attacker's IPs bypass your firewall/rate limiting.
-
-**Likelihood:** Low but not zero, especially on untrusted networks.
-
----
-
-## Solution 1: Bundled Assets (Best Security)
-
-> **Status: proposal, not a feature.** The SPF providers have no bundled-asset
-> support today. This section sketches what adding it would involve, for anyone
-> who needs it in their own fork or in a custom provider. Nothing below works
-> out of the box.
-
-### How It Would Work
-
-1. `update-assets.sh` resolves the SPF records at build time
-2. Records stored as JSON files with SHA-256 checksums
-3. Application loads from disk, not DNS
-4. No runtime DNS = No DNS poisoning risk
-
-### Implementation
-
-#### Create Bundled Asset for Google Workspace
-
-```javascript
-// src/providers/google-workspace.js
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { readVerifiedAsset } from '../utils/checksum-verifier.js';
-import { replaceProviderData } from '../utils/provider-data.js';
-
-const currentDirectory = path.dirname(fileURLToPath(import.meta.url));
-
-const self = {
-  name: 'Google Workspace',
-  testAddresses: ['216.58.192.190'],
-
-  // Load from bundled asset instead of DNS. readVerifiedAsset() refuses a file
-  // whose hash does not match checksums.json, and replaceProviderData()
-  // validates the whole snapshot before swapping it in, so a bad asset leaves
-  // the previous data in place.
-  reload: async () => {
-    const assetPath = path.join(currentDirectory, '../assets/google-workspace-ips.json');
-    const data = JSON.parse(await readVerifiedAsset(assetPath, 'google-workspace'));
-    replaceProviderData(self, data);
-  },
-
-  ipv4: { addresses: [], ranges: [] },
-  ipv6: { addresses: [], ranges: [] },
-};
-
-export default self;
-```
-
-#### Update update-assets.sh to Fetch SPF Records
-
-```bash
-# Add to scripts/update-assets.sh
-
-##
-# Google Workspace (from SPF)
-#
-echo "Fetching Google Workspace IPs from DNS..."
-WORKSPACE_ASSET="${SRC_DIR}/assets/google-workspace-ips.json"
-
-# Use dig to query SPF records
-dig +short _spf.google.com TXT | \
-  grep "v=spf1" | \
-  # Parse and extract IPs...
-  # Save to JSON format
-  > "${WORKSPACE_ASSET}"
-
-# Calculate checksum
-WORKSPACE_CHECKSUM=$(sha256sum "${WORKSPACE_ASSET}" | cut -d' ' -f1)
-```
-
-### Advantages
-
-- ✅ No DNS dependency at runtime
-- ✅ Checksummed for integrity
-- ✅ Version controlled
-- ✅ Reproducible builds
-- ✅ No DNS poisoning risk
-
-### Disadvantages
-
-- ⚠️ Must update regularly (weekly/monthly recommended)
-- ⚠️ Slightly stale data (but providers rarely change)
-- ⚠️ Extra build step
-
----
-
-## Solution 2: DNSSEC-Validating Resolvers
-
-### How It Works
-
-Use DNS resolvers that validate DNSSEC signatures:
-
-- Resolver checks cryptographic signatures on DNS records
-- Invalid/missing signatures are rejected
-- Your application trusts the resolver's validation
-
-### Setup
-
-#### Cloudflare DNS (1.1.1.1) - Recommended
-
-```bash
-# On Linux
-sudo nano /etc/resolv.conf
-
-# Add these lines
-nameserver 1.1.1.1
-nameserver 1.0.0.1
-```
-
-```bash
-# On macOS
-sudo networksetup -setdnsservers Wi-Fi 1.1.1.1 1.0.0.1
-```
-
-```bash
-# On Windows (PowerShell as Administrator)
-Set-DnsClientServerAddress -InterfaceAlias "Ethernet" -ServerAddresses ("1.1.1.1","1.0.0.1")
-```
-
-#### Google Public DNS (8.8.8.8)
-
-```bash
-# Linux/macOS
-sudo nano /etc/resolv.conf
-
-# Add these lines
-nameserver 8.8.8.8
-nameserver 8.8.4.4
-```
-
-#### Quad9 DNS (9.9.9.9) - Privacy-focused
-
-```bash
-# Linux/macOS
-sudo nano /etc/resolv.conf
-
-# Add these lines
-nameserver 9.9.9.9
-nameserver 149.112.112.112
-```
-
-### Verification
-
-Test that DNSSEC validation is working:
-
-```bash
-# Should return SERVFAIL (broken DNSSEC)
-dig sigfail.verteiltesysteme.net @1.1.1.1
-
-# Should return an IP address (valid DNSSEC)
-dig sigok.verteiltesysteme.net @1.1.1.1
-```
-
-### Advantages
-
-- ✅ Easy to implement
-- ✅ Transparent to application
-- ✅ No code changes needed
-- ✅ Works for all DNS queries
-
-### Disadvantages
-
-- ⚠️ Trusts the resolver
-- ⚠️ Resolver could be compromised
-- ⚠️ Application can't verify validation happened
-
----
-
-## Solution 3: Hybrid Approach (Recommended)
-
-Combine both solutions for defense in depth:
-
-### Development
-
-- Use DNSSEC-validating resolvers (1.1.1.1)
-- Runtime DNS lookups for faster iteration
-
-### Production
-
-- Use bundled assets (checksummed)
-- Configure DNSSEC resolvers as backup
-- Monitor for unexpected changes
-
-### Configuration
-
-```javascript
-// In your deployment config
-if (process.env.NODE_ENV === 'production') {
-  // Production: Use bundled assets only
-  trustedProviders.loadDefaultProviders();
-  await trustedProviders.reloadAll();
-} else {
-  // Development: Allow runtime DNS
-  trustedProviders.loadDefaultProviders();
-  await trustedProviders.reloadAll();
-}
-```
-
----
-
-## Monitoring & Alerting
-
-### Detect Unexpected Changes
-
-Monitor provider data for suspicious changes:
-
-```javascript
-import crypto from 'node:crypto';
-
-// Store previous state
-const previousState = JSON.stringify(trustedProviders.getAllProviders());
-const previousHash = crypto.createHash('sha256').update(previousState).digest('hex');
-
-// After reload
+// Once, offline: print the ranges for review
+trustedProviders.loadDefaultProviders();
 await trustedProviders.reloadAll();
-
-const newState = JSON.stringify(trustedProviders.getAllProviders());
-const newHash = crypto.createHash('sha256').update(newState).digest('hex');
-
-if (previousHash !== newHash) {
-  console.warn('Provider data changed!');
-  // Alert security team
-  // Log the change
-  // Require manual approval before accepting
-}
+const workspace = trustedProviders.getAllProviders().find((provider) => provider.name === 'Google Workspace');
+console.log(JSON.stringify({ ipv4: workspace.ipv4, ipv6: workspace.ipv6 }, null, 2));
 ```
-
-### Log DNS Responses
-
-Add logging to spf-analyser.js:
 
 ```javascript
-// After DNS lookup
-const ipRanges = extractedRanges;
-console.log(`Fetched ${providerName} from DNS: ${ipRanges.length} ranges`);
+// At run time: replace the DNS-backed provider with the reviewed snapshot
+import pinnedWorkspace from './google-workspace-pinned.json' with { type: 'json' };
 
-// Compare with expected
-if (ipRanges.length < 5 || ipRanges.length > 100) {
-  console.warn(`Unexpected range count for ${providerName}: ${ipRanges.length}`);
-}
-```
-
----
-
-## Testing Your Setup
-
-### Test 1: Verify DNSSEC Resolver
-
-```bash
-# Should fail (broken DNSSEC)
-dig sigfail.verteiltesysteme.net @1.1.1.1
-# Expected: SERVFAIL status
-
-# Should succeed (valid DNSSEC)
-dig sigok.verteiltesysteme.net @1.1.1.1
-# Expected: IP address returned
-```
-
-### Test 2: Verify Bundled Assets
-
-```bash
-# Check checksum matches
-sha256sum src/assets/googlebot-ips.json
-cat src/assets/checksums.json | jq '.providers.googlebot.sha256'
-
-# Should be identical
-```
-
-### Test 3: Verify Runtime Behavior
-
-```javascript
-// Run with debug logging
-trustedProviders.setLogLevel('debug');
+trustedProviders.loadDefaultProviders();
+trustedProviders.deleteProvider('Google Workspace');
+trustedProviders.addProvider({ name: 'Google Workspace (pinned)', ...pinnedWorkspace });
 await trustedProviders.reloadAll();
-
-// Check output for DNS queries
-// "🔃 Reload: Google Workspace" should appear
 ```
 
----
+The snapshot goes out of date as Google changes its record, so refresh and review it on a
+schedule. `./scripts/update-assets.sh` does not do this: it refreshes the bundled assets listed in
+[providers.md](providers.md), and the SPF providers are not among them.
 
-## FAQ
+### 4. Watch for unexpected change
 
-### Q: Do I need to worry about this?
-
-**A:** If you're using Google Workspace or Mailgun providers and security is critical, yes. Otherwise, the risk is low.
-
-### Q: Can attackers really poison DNS?
-
-**A:** Yes, though modern DNS has protections (query randomization, DNSSEC). It's rare but possible, especially on untrusted networks.
-
-### Q: Which solution should I use?
-
-**A:**
-
-- **High security:** Bundled assets only
-- **Moderate security:** DNSSEC resolvers + monitoring
-- **Low risk / development:** DNSSEC resolvers
-
-### Q: How often do provider IPs change?
-
-**A:** Rarely. Google Workspace IPs are stable for months. Check git history:
-
-```bash
-git log --oneline src/assets/google-workspace-ips.json
-```
-
-### Q: What if I can't change DNS resolvers?
-
-**A:** Use bundled assets. This is the most secure approach anyway.
-
-### Q: Does this affect all providers?
-
-**A:** No. Only Google Workspace and Mailgun use DNS. All others use HTTPS or static data.
-
----
-
-## Migration Guide
-
-### Step 1: Audit Usage
-
-Check which providers you use:
+A forged record usually changes the range count, and that change can be detected. Compare each
+reload with the last one and alert on a large change:
 
 ```javascript
-trustedProviders.getAllProviders().forEach((p) => {
-  console.log(p.name);
+const ALERT_CHANGE_RATIO = 0.5;
+const rangeCounts = new Map();
+
+trustedProviders.on('reload:success', ({ provider }) => {
+  const current = trustedProviders.getAllProviders().find((entry) => entry.name === provider);
+  if (current) {
+    const count = current.ipv4.ranges.length + current.ipv6.ranges.length;
+    const previous = rangeCounts.get(provider);
+    if (previous !== undefined && Math.abs(count - previous) > previous * ALERT_CHANGE_RATIO) {
+      console.warn(`${provider}: range count changed from ${previous} to ${count}`);
+    }
+    rangeCounts.set(provider, count);
+  }
 });
 ```
 
-Look for:
+Listen for `reload:error` too: a provider that keeps failing goes `stale` (see
+[api.md](api.md)).
 
-- Google Workspace
-- Mailgun
+## Checking a running setup
 
-### Step 2: Choose Strategy
-
-| Environment | Strategy         |
-| ----------- | ---------------- |
-| Production  | Bundled assets   |
-| Staging     | DNSSEC resolvers |
-| Development | DNSSEC resolvers |
-
-### Step 3: Implement
-
-Follow Solution 1 (bundled assets) or Solution 2 (DNSSEC resolvers) above.
-
-### Step 4: Test
-
-Run full test suite:
-
-```bash
-npm run test
-```
-
-Verify IPs are correct:
+A count of zero means the SPF lookup resolved nothing; check the resolver:
 
 ```bash
 node --input-type=module -e "
-import trustedProviders from './src/index.js';
+import { trustedProviders } from '@headwall/trusted-network-providers';
 trustedProviders.loadDefaultProviders();
 await trustedProviders.reloadAll();
-
-const workspace = trustedProviders.getAllProviders().find((provider) => provider.name === 'Google Workspace');
-console.log('ranges loaded:', workspace.ipv4.ranges.length + workspace.ipv6.ranges.length);
-// A count of 0 means the SPF lookup resolved nothing — check your resolver.
+for (const name of ['Google Workspace', 'Mailgun']) {
+  const provider = trustedProviders.getAllProviders().find((entry) => entry.name === name);
+  console.log(name, provider.ipv4.ranges.length + provider.ipv6.ranges.length, 'ranges');
+}
 "
 ```
 
-Checking the range count rather than one hardcoded IP is deliberate: the SPF
-record is Google's to change, so any address named here can stop being theirs.
-The count answers the question that actually matters — did the lookup produce
-data at all.
+Check the range count, not a single hardcoded address. The SPF records are Google's and Mailgun's
+to change, so any address named here could stop being theirs.
 
-### Step 5: Monitor
+## Which to use
 
-Set up alerting for changes (see Monitoring section above).
+| Situation                                    | Approach                                                      |
+| -------------------------------------------- | ------------------------------------------------------------- |
+| You don't need mail-provider classification  | Drop the providers (1)                                        |
+| Trust decisions open firewall or rate limits | Pin a reviewed copy (3), or own resolver (2) + monitoring (4) |
+| Classification or logging only               | Defaults, with monitoring (4)                                 |
 
----
+## Further reading
 
-## Additional Resources
-
-- [DNSSEC Explained](https://www.cloudflare.com/dns/dnssec/how-dnssec-works/)
-- [Cloudflare DNS (1.1.1.1)](https://1.1.1.1/)
-- [Google Public DNS](https://developers.google.com/speed/public-dns)
-- [SPF Record Format](https://datatracker.ietf.org/doc/html/rfc7208)
-- [DNS Poisoning Attacks](https://en.wikipedia.org/wiki/DNS_spoofing)
-
----
-
-**Last Updated:** 2025-11-21  
-**Version:** 1.0
+- [RFC 7208: Sender Policy Framework](https://datatracker.ietf.org/doc/html/rfc7208)
+- [How DNSSEC works](https://www.cloudflare.com/dns/dnssec/how-dnssec-works/)
+- [Node.js `dns.setServers()`](https://nodejs.org/api/dns.html#dnspromisessetserversservers)

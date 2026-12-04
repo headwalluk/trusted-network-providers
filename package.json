@@ -21,6 +21,7 @@
   "scripts": {
     "test": "npm run test:jest && node --test tools/eslint-plugin-house/index.test.js",
     "test:jest": "node --experimental-vm-modules node_modules/jest/bin/jest.js",
+    "test:live": "node --experimental-vm-modules node_modules/jest/bin/jest.js --config test/live.jest.config.mjs",
     "typecheck": "tsc -p tsconfig.json",
     "lint": "eslint .",
     "lint:fix": "eslint --fix .",
@@ -42,7 +43,10 @@
     "testMatch": [
       "**/test/**/*.test.js"
     ],
-    "transform": {}
+    "transform": {},
+    "setupFiles": [
+      "<rootDir>/test/helpers/network-fakes.js"
+    ]
   },
   "author": "Paul Faulkner (https://headwall-hosting.com)",
   "license": "MIT",

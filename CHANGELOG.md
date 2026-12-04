@@ -6,6 +6,19 @@ All notable changes are listed here. From 3.5.0 the format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **Tests make no network calls.** A Jest setup file serves the Stripe IP lists and the SPF
+  records from `test/fixtures/`; `npm run test:live` runs the provider suites against the real
+  sources. `npm run check`, and so `npm publish`, no longer depends on the network.
+- **`docs/providers.md` is checked against the registry** by `test/docs-registry.test.js`. The
+  table gains the Cloudflare DNS, OpenDNS and Quad9 rows missing since 3.3.0.
+- **`docs/dns-security-guide.md` rewritten.** It recommended DNSSEC-validating resolvers, but
+  neither `google.com` nor `mailgun.org` is signed, so validation never applies to the SPF
+  lookups. It now covers what does help: dropping the providers, `dns.setServers()` to a resolver
+  you control, pinning a reviewed copy, and alerting on range-count changes. `docs/security.md`
+  updated to match.
+
 ## [3.5.1] - 2026-12-04
 
 Bundled IP asset refresh. Data only; no code changes.
