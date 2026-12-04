@@ -7,7 +7,10 @@
  * - CIDR range validation
  */
 
+import { jest } from '@jest/globals';
 import trustedProviders from '../src/index.js';
+import { TTLCache } from '../src/ttl-cache.js';
+import { replaceProviderData } from '../src/utils/provider-data.js';
 
 describe('Input Validation', () => {
   beforeEach(() => {
@@ -412,5 +415,85 @@ describe('Input Validation', () => {
 
       expect(trustedProviders.hasProvider('Undefined Fields')).toBe(true);
     });
+  });
+});
+
+describe('Lookup input', () => {
+  beforeAll(() => {
+    trustedProviders.setLogLevel('silent');
+    trustedProviders.addProvider({ name: 'Lookup Input Fixture', ipv4: { addresses: ['192.0.2.1'], ranges: [] } });
+  });
+
+  afterAll(() => {
+    trustedProviders.deleteProvider('Lookup Input Fixture');
+    trustedProviders.setLogLevel('error');
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test('an object without a prototype returns null instead of throwing', () => {
+    expect(trustedProviders.getTrustedProvider(Object.create(null))).toBeNull();
+    expect(trustedProviders.isTrusted(Object.create(null))).toBe(false);
+  });
+
+  test('over-long input returns null and is not cached', () => {
+    const cacheSet = jest.spyOn(TTLCache.prototype, 'set');
+
+    expect(trustedProviders.getTrustedProvider(`192.0.2.1${' '.repeat(100_000)}`)).toBeNull();
+    expect(cacheSet).not.toHaveBeenCalled();
+  });
+
+  test('malformed input within the length limit is cached as a miss', () => {
+    const cacheSet = jest.spyOn(TTLCache.prototype, 'set');
+
+    expect(trustedProviders.getTrustedProvider('not-an-address')).toBeNull();
+    expect(cacheSet).toHaveBeenCalledWith('not-an-address', null);
+  });
+
+  test('the longest address spelling (45 characters) still parses', () => {
+    const cacheSet = jest.spyOn(TTLCache.prototype, 'set');
+
+    expect(trustedProviders.getTrustedProvider('ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255')).toBeNull();
+    expect(cacheSet).toHaveBeenCalledWith('ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff', null);
+    expect(trustedProviders.getTrustedProvider('::ffff:192.0.2.1')).toBe('Lookup Input Fixture');
+  });
+});
+
+describe('IPv4-mapped entries in IPv6 pools', () => {
+  afterEach(() => {
+    trustedProviders.deleteProvider('Mapped Fixture');
+  });
+
+  test.each([
+    ['addresses', '::ffff:192.0.2.1'],
+    ['ranges', '::ffff:192.0.2.0/120'],
+    ['ranges', '::ffff:0:0/96'],
+  ])('addProvider() rejects ipv6.%s entry %s, which lookups could never reach', (listName, entry) => {
+    const ipv6 = { addresses: [], ranges: [] };
+    ipv6[listName] = [entry];
+
+    expect(() => trustedProviders.addProvider({ name: 'Mapped Fixture', ipv6 })).toThrow(
+      /IPv4-mapped and can never match; list it as IPv4/
+    );
+  });
+
+  test.each(['::/80', '64:ff9b::/96', '2001:db8::/32'])('addProvider() still accepts IPv6 range %s', (range) => {
+    expect(() =>
+      trustedProviders.addProvider({ name: 'Mapped Fixture', ipv6: { addresses: [], ranges: [range] } })
+    ).not.toThrow();
+  });
+
+  test('a reload snapshot with a mapped entry is refused and the previous data kept', () => {
+    const provider = {
+      name: 'Snapshot Fixture',
+      ipv4: { addresses: ['192.0.2.1'], ranges: [] },
+      ipv6: { addresses: [], ranges: [] },
+    };
+    const snapshot = { ipv4: { addresses: [], ranges: [] }, ipv6: { addresses: ['::ffff:192.0.2.1'], ranges: [] } };
+
+    expect(() => replaceProviderData(provider, snapshot)).toThrow(/IPv4-mapped/);
+    expect(provider.ipv4.addresses).toEqual(['192.0.2.1']);
   });
 });

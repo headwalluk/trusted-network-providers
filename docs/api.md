@@ -25,7 +25,8 @@ Type declarations ship with the package (`types/index.d.ts`), including `Provide
 Returns the name of the first registered provider whose addresses or ranges contain the address,
 or `null`. Accepts IPv4 and IPv6 in any valid spelling; an IPv4-mapped IPv6 address
 (`::ffff:192.0.2.1`) is matched as IPv4. Anything that is not a valid address string returns
-`null` and logs an error.
+`null` and logs an error. Input over 64 characters is refused unparsed and is not cached, so
+untrusted input cannot fill the cache with long keys.
 
 Providers are tested in registration order and the first match wins, so where ranges overlap
 the earlier provider is reported. Results, misses included, are cached (see
@@ -53,12 +54,40 @@ provider, in registration order. It never rejects; inspect the results or listen
 
 - A provider fails as a whole if its reload throws (even synchronously), or if any promise in an
   array it returns rejects
-- A failed or incomplete reload keeps the previous data, sets the state to `'error'` and leaves
-  `lastUpdated` alone, so a provider that keeps failing goes stale
-- SPF providers fail when a record yields nothing, an include cannot be resolved, or the
-  10-lookup limit is reached. A first load with some includes unresolved installs what it found
+- A failed or incomplete reload sets the state to `'error'` and leaves `lastUpdated` alone, so a
+  provider that keeps failing goes stale. Built-in providers also keep their previous data; a
+  custom provider keeps it only if its `reload()` follows the pattern below
+- A `reloadAll()` that starts while a provider is still reloading joins that reload instead of
+  starting another, so an older fetch can never finish after, and overwrite, a newer one. Calling a
+  provider's own `reload()` or `reloadFromWeb()` directly bypasses this
+- SPF providers fail when a record yields nothing, an include cannot be resolved, a name has no
+  SPF record or more than one, or the 10-lookup limit is reached. A first load with some includes unresolved installs what it found
   and still reports the failure
 - Bundled assets whose checksum does not match `src/assets/checksums.json` are refused
+
+#### Custom providers that reload
+
+The registry calls a custom provider's `reload()` but cannot undo what it changes, so a `reload()`
+that updates its arrays and then throws leaves the lookups on half-changed data. Do all the work
+that can fail first, then replace the arrays' contents in one synchronous step at the end.
+Lookups are synchronous, so none sees a mixture:
+
+```javascript
+const officeProvider = {
+  name: 'My Office',
+  ipv4: { addresses: [], ranges: [] },
+  ipv6: { addresses: [], ranges: [] },
+  reload: async () => {
+    const { ipv4Ranges, ipv6Ranges } = await fetchOfficeRanges(); // may throw: nothing changed yet
+    officeProvider.ipv4.ranges.splice(0, Infinity, ...ipv4Ranges);
+    officeProvider.ipv6.ranges.splice(0, Infinity, ...ipv6Ranges);
+  },
+};
+trustedProviders.addProvider(officeProvider);
+```
+
+Unlike a built-in provider's data, a custom provider's new entries are not validated on reload;
+check them before the final step.
 
 ### `addProvider(provider)`
 
@@ -67,6 +96,8 @@ Registers a provider. A provider whose name is already registered is ignored. Th
 - 100 providers are already registered
 - the provider holds more than 10,000 addresses and ranges combined
 - a list is not an array, a range is not valid CIDR, or an entry is in the wrong family's pool
+- an IPv6 pool lists an IPv4-mapped address (`::ffff:192.0.2.1`) or range inside `::ffff:0:0/96`.
+  Lookups match mapped input as IPv4, so list these in the IPv4 pool
 - `category` is set but is not a non-empty string
 
 ```javascript

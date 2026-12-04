@@ -212,13 +212,47 @@ describe('Reload integrity', () => {
       await expect(fetchJSON('https://example.invalid/small', { retries: 0 })).resolves.toEqual({ ok: true });
     });
 
-    test('a redirect to plain HTTP is rejected without retrying', async () => {
-      global.fetch = jest.fn().mockResolvedValue(createJsonResponse({}, { url: 'http://example.invalid/data' }));
+    test('redirects are not followed: fetch is asked for manual handling', async () => {
+      global.fetch = jest.fn().mockResolvedValue(createJsonResponse({ ok: true }));
+
+      await fetchJSON('https://example.invalid/data', { retries: 0 });
+      expect(global.fetch).toHaveBeenCalledWith(
+        'https://example.invalid/data',
+        expect.objectContaining({ redirect: 'manual' })
+      );
+    });
+
+    test.each([301, 302, 303, 307, 308])('a %i response is refused without retrying', async (statusCode) => {
+      global.fetch = jest
+        .fn()
+        .mockResolvedValue(
+          new Response(null, { status: statusCode, headers: { location: 'https://attacker.invalid/' } })
+        );
 
       await expect(fetchJSON('https://example.invalid/data', { retries: 2, retryDelayMs: 1 })).rejects.toThrow(
-        /Insecure redirect rejected/
+        /Redirect refused: .* redirected to https:\/\/attacker\.invalid\//
       );
       expect(global.fetch).toHaveBeenCalledTimes(1);
+    });
+
+    test.each(['http://example.invalid/data', 'https://attacker.invalid/data'])(
+      'a response that came from another URL (%s) is refused without retrying',
+      async (finalUrl) => {
+        global.fetch = jest.fn().mockResolvedValue(createJsonResponse({}, { url: finalUrl }));
+
+        await expect(fetchJSON('https://example.invalid/data', { retries: 2, retryDelayMs: 1 })).rejects.toThrow(
+          /Redirect refused/
+        );
+        expect(global.fetch).toHaveBeenCalledTimes(1);
+      }
+    );
+
+    test('a response from the requested URL, as fetch normalises it, is accepted', async () => {
+      global.fetch = jest
+        .fn()
+        .mockResolvedValue(createJsonResponse({ ok: true }, { url: 'https://example.invalid/data' }));
+
+      await expect(fetchJSON('https://EXAMPLE.invalid/data', { retries: 0 })).resolves.toEqual({ ok: true });
     });
 
     test('a certificate error wrapped in cause is not retried', async () => {
@@ -254,6 +288,66 @@ describe('Reload integrity', () => {
       expect(results[0].reason.message).toBe('sync failure');
       expect(trustedProviders.getProviderStatus('Throws').state).toBe('error');
       expect(trustedProviders.getProviderStatus('Later').state).toBe('ready');
+    });
+
+    test('overlapping reloadAll() calls share one reload per provider', async () => {
+      let reloadCount = 0;
+      /** @type {() => void} */
+      let finishReload = () => {};
+      trustedProviders.addProvider(
+        createProvider('Slow', () => {
+          reloadCount += 1;
+          return new Promise((resolve) => {
+            finishReload = resolve;
+          });
+        })
+      );
+
+      const firstReload = trustedProviders.reloadAll();
+      const secondReload = trustedProviders.reloadAll();
+      finishReload();
+      const [firstResults, secondResults] = await Promise.all([firstReload, secondReload]);
+
+      expect(reloadCount).toBe(1);
+      expect(firstResults[0].status).toBe('fulfilled');
+      expect(secondResults[0].status).toBe('fulfilled');
+    });
+
+    test('a reload after the previous one finished runs again', async () => {
+      let reloadCount = 0;
+      trustedProviders.addProvider(
+        createProvider('Counted', async () => {
+          reloadCount += 1;
+        })
+      );
+
+      await trustedProviders.reloadAll();
+      await trustedProviders.reloadAll();
+
+      expect(reloadCount).toBe(2);
+    });
+
+    test('a failed reload is shared by overlapping callers, and the next call retries', async () => {
+      let reloadCount = 0;
+      trustedProviders.addProvider(
+        createProvider('Fails Once', async () => {
+          reloadCount += 1;
+          if (reloadCount === 1) {
+            throw new Error('first attempt fails');
+          }
+        })
+      );
+
+      const [firstResults, secondResults] = await Promise.all([
+        trustedProviders.reloadAll(),
+        trustedProviders.reloadAll(),
+      ]);
+      expect(firstResults[0].status).toBe('rejected');
+      expect(secondResults[0].status).toBe('rejected');
+
+      const retryResults = await trustedProviders.reloadAll();
+      expect(retryResults[0].status).toBe('fulfilled');
+      expect(reloadCount).toBe(2);
     });
 
     test('a reload returning nothing counts as success', async () => {

@@ -6,7 +6,45 @@ All notable changes are listed here. From 3.5.0 the format follows
 
 ## [Unreleased]
 
+## [3.6.0] - 2026-12-04
+
+Fixes from an independent code review. Includes the 3.5.1 asset refresh.
+
+Behaviour changes: feeds that redirect now fail; an SPF name with no record or several fails the
+reload; lookup input over 64 characters returns `null` uncached; IPv4-mapped entries in an IPv6
+pool are rejected. Dev-only advisory still open: `cross-spawn` (GHSA-ghv9-86vm-4v8m,
+GHSA-m6qr-m48x-3xhh), not in the published package.
+
+### Security
+
+- **Feeds are fetched without following redirects.** The HTTPS client let `fetch` follow
+  redirects and then checked only that the final URL was HTTPS, never its host. An attacker on a
+  plain-HTTP hop could have redirected to their own HTTPS server and had its body installed as
+  provider data. A redirect now fails the fetch without a retry. None of the feeds redirect.
+
+### Fixed
+
+- **SPF:** each name must publish exactly one SPF record (RFC 7208 §4.5). An include whose SPF
+  record had vanished, while other TXT records remained, counted as resolved, so the provider
+  shrank silently while the reload reported success. Several records at one name were merged.
+  Both now make the reload fail or count as incomplete.
+- **Lookups:** input over 64 characters is refused without being parsed or cached, so untrusted
+  input can no longer fill the result cache with long keys. A non-string such as an object without
+  a prototype returns `null` instead of throwing.
+- **Reloads:** a `reloadAll()` that overlaps one still running joins it per provider, so an older
+  fetch can no longer finish last and overwrite newer data.
+- **`addProvider()` and reloads** reject IPv4-mapped entries (`::ffff:192.0.2.1`, ranges inside
+  `::ffff:0:0/96`) in an IPv6 pool. Lookups match mapped input as IPv4, so they could never match.
+- **`update-assets.sh`** builds `checksums.json` from the staged files and publishes assets and
+  manifest together, restoring the previous bundle if interrupted. Before, an interrupted run could
+  leave assets that the old manifest rejected.
+
 ### Changed
+
+- **`trusted-lookup` names providers that failed to load** on stderr, so a lookup against
+  incomplete data is no longer silent. Stdout and exit codes are unchanged.
+- **Custom providers:** `docs/api.md` now says that a failed reload keeps the previous data only
+  for built-in providers, and shows the pattern a custom `reload()` should follow to get the same.
 
 - **Tests make no network calls.** A Jest setup file serves the Stripe IP lists and the SPF
   records from `test/fixtures/`; `npm run test:live` runs the provider suites against the real

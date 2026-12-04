@@ -1,6 +1,7 @@
 /**
  * HTTPS-only fetch with an overall deadline, bounded retries, a response size cap and optional
- * checksum or structure verification. Native fetch validates certificates strictly by default.
+ * checksum or structure verification. Redirects are refused, not followed (docs/security.md).
+ * Native fetch validates certificates strictly by default.
  */
 
 import crypto from 'node:crypto';
@@ -32,6 +33,8 @@ const PERMANENT_HTTP_STATUSES = new Set([401, 403, 404]);
 
 const CERTIFICATE_ERROR_CODES = new Set(['CERT_HAS_EXPIRED', 'CERT_UNTRUSTED', 'DEPTH_ZERO_SELF_SIGNED_CERT']);
 
+const REDIRECT_HTTP_STATUSES = new Set([301, 302, 303, 307, 308]);
+
 const HTTPS_PREFIX = 'https://';
 
 /**
@@ -56,15 +59,15 @@ function verifyChecksum(data, expectedChecksum, url) {
   }
 }
 
-/** Raised when a redirect leaves HTTPS; never retried. */
-class InsecureRedirectError extends Error {
+/** Raised when a feed answers with a redirect, or its response came from another URL; never retried. */
+class RedirectRefusedError extends Error {
   /**
    * @param {string} url
-   * @param {string} finalUrl
+   * @param {string} target - Location header or final response URL
    */
-  constructor(url, finalUrl) {
-    super(`Insecure redirect rejected: ${url} redirected to ${finalUrl}. Only HTTPS URLs are allowed.`);
-    this.name = 'InsecureRedirectError';
+  constructor(url, target) {
+    super(`Redirect refused: ${url} redirected to ${target || '(no location)'}. Feeds must answer directly.`);
+    this.name = 'RedirectRefusedError';
   }
 }
 
@@ -154,12 +157,21 @@ async function fetchOnce(url, options, fetchInit, processText) {
   const timeoutId = setTimeout(() => controller.abort(), options.timeoutMs);
 
   try {
-    const response = await withAbort(fetch(url, { ...fetchInit, signal: controller.signal }), controller.signal);
+    const response = await withAbort(
+      fetch(url, { ...fetchInit, redirect: 'manual', signal: controller.signal }),
+      controller.signal
+    );
 
-    // fetch follows redirects, so check where the body actually came from
-    if (typeof response.url === 'string' && response.url !== '' && !response.url.startsWith(HTTPS_PREFIX)) {
+    // With redirect: 'manual', Node's fetch returns the 3xx response itself
+    if (REDIRECT_HTTP_STATUSES.has(response.status)) {
       await response.body?.cancel?.();
-      throw new InsecureRedirectError(url, response.url);
+      throw new RedirectRefusedError(url, response.headers?.get?.('location') ?? '');
+    }
+
+    // Guards against a fetch implementation that followed a redirect anyway
+    if (typeof response.url === 'string' && response.url !== '' && response.url !== new URL(url).href) {
+      await response.body?.cancel?.();
+      throw new RedirectRefusedError(url, response.url);
     }
 
     if (PERMANENT_HTTP_STATUSES.has(response.status)) {
@@ -186,7 +198,7 @@ async function fetchOnce(url, options, fetchInit, processText) {
  */
 const isPermanentFailure = (error) =>
   (error instanceof HttpError && PERMANENT_HTTP_STATUSES.has(error.statusCode)) ||
-  error instanceof InsecureRedirectError ||
+  error instanceof RedirectRefusedError ||
   CERTIFICATE_ERROR_CODES.has(/** @type {string} */ (errorCode(error)));
 
 /**

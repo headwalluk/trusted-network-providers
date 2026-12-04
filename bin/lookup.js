@@ -5,7 +5,8 @@
  */
 
 import { readFile } from 'node:fs/promises';
-import { trustedProviders } from '../src/index.js';
+import { errorMessage } from '../src/errors.js';
+import { PROVIDER_STATE_ERROR, trustedProviders } from '../src/index.js';
 
 const EXIT_CODES = Object.freeze({
   allTrusted: 0,
@@ -48,6 +49,26 @@ const paint = (text, colour) => (process.stdout.isTTY ? `${colour}${text}${ANSI.
 const readVersion = async () => JSON.parse(await readFile(PACKAGE_JSON_URL, 'utf8')).version;
 
 /**
+ * Writes a warning to stderr naming each provider whose data failed to load.
+ */
+const reportFailedProviders = () => {
+  const failures = [];
+  for (const provider of trustedProviders.getAllProviders()) {
+    const status = trustedProviders.getProviderStatus(provider.name);
+    if (status?.state === PROVIDER_STATE_ERROR) {
+      failures.push(`  ${provider.name}: ${errorMessage(status.lastError)}\n`);
+    }
+  }
+
+  if (failures.length > 0) {
+    const plural = failures.length === 1 ? 'provider' : 'providers';
+    process.stderr.write(
+      `Warning: ${failures.length} ${plural} failed to load; their addresses may show as not trusted:\n${failures.join('')}`
+    );
+  }
+};
+
+/**
  * Looks up each address, writes one result line per address, and returns the exit code.
  * @param {string[]} addresses
  * @returns {Promise<number>}
@@ -61,6 +82,7 @@ const lookUpAddresses = async (addresses) => {
   await trustedProviders.reloadAll();
   const elapsedSeconds = ((performance.now() - startedAt) / MS_PER_SECOND).toFixed(1);
   process.stderr.write(`done (${trustedProviders.getAllProviders().length} providers, ${elapsedSeconds}s)\n`);
+  reportFailedProviders();
 
   let hasUntrusted = false;
   for (const address of addresses) {

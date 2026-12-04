@@ -16,7 +16,7 @@ import { LRUCache } from './lru-cache.js';
 import { TTLCache } from './ttl-cache.js';
 import * as logger from './utils/logger.js';
 import { errorMessage } from './errors.js';
-import { addressFamily, onProviderDataReplaced, rangeFamily } from './utils/provider-data.js';
+import { describeEntryProblem, onProviderDataReplaced } from './utils/provider-data.js';
 import { PROVIDER_CATEGORIES, PROVIDER_CATEGORY_AI_CRAWLER } from './categories.js';
 import { privateProvider } from './providers/private.js';
 import { googlebotProvider } from './providers/googlebot.js';
@@ -74,6 +74,7 @@ const MAX_IPS_PER_PROVIDER = 10000; // Maximum combined IPs and ranges per provi
 const MAX_PARSED_ADDRESSES = 5000; // Maximum parsed CIDR ranges to cache (LRU)
 const MAX_CACHED_RESULTS = 10000; // Maximum IP lookup results to cache (TTL + LRU)
 const MAX_LOGGED_INPUT_LENGTH = 64; // Longest lookup input echoed into an error log
+const MAX_ADDRESS_INPUT_LENGTH = 64; // Longest lookup input parsed: a 45-character IPv6 plus a zone ID
 const DEFAULT_RESULT_CACHE_TTL_MS = MS_PER_HOUR;
 const DEFAULT_STALENESS_THRESHOLD_MS = 24 * MS_PER_HOUR;
 
@@ -255,13 +256,10 @@ function validateProvider(provider, currentProviderCount) {
   /** @type {string[]} */
   const entryProblems = [];
   for (const { family, listName, entries } of lists) {
-    const familyOf = listName === 'addresses' ? addressFamily : rangeFamily;
     for (const entry of entries) {
-      const entryFamily = familyOf(entry);
-      if (entryFamily === null) {
-        entryProblems.push(`${family}.${listName}: invalid entry ${JSON.stringify(entry)}`);
-      } else if (entryFamily !== family) {
-        entryProblems.push(`${family}.${listName}: ${entry} is ${entryFamily}`);
+      const problem = describeEntryProblem(family, listName, entry);
+      if (problem !== null) {
+        entryProblems.push(problem);
       }
     }
   }
@@ -292,10 +290,30 @@ const emitReloadError = (payload) => {
 };
 
 /**
+ * Reloads in progress, by provider; a second request for the same provider joins the first.
+ * @type {Map<Provider, Promise<void>>}
+ */
+const reloadsInFlight = new Map();
+
+/**
+ * Starts a provider's reload, or returns the one already in progress for it.
+ * @param {Provider} provider
+ * @returns {Promise<void>}
+ */
+const reloadProvider = (provider) => {
+  let reload = reloadsInFlight.get(provider);
+  if (!reload) {
+    reload = runProviderReload(provider).finally(() => reloadsInFlight.delete(provider));
+    reloadsInFlight.set(provider, reload);
+  }
+  return reload;
+};
+
+/**
  * Runs one provider's reload and records its outcome; reload() may return a promise, an array of promises, or nothing.
  * @param {Provider} provider
  */
-const reloadProvider = async (provider) => {
+const runProviderReload = async (provider) => {
   const metadata = providerMetadata.get(provider.name);
   if (metadata) {
     metadata.state = PROVIDER_STATE_LOADING;
@@ -886,22 +904,27 @@ const trustedProviders = {
 
     /** @type {ipaddr.IPv4 | ipaddr.IPv6 | null} */
     let parsedIp = null;
+    /** @type {string | null} */
+    let cacheKey = null;
     if (typeof ipAddress !== 'string') {
       logger.error(`Failed to parse IP: expected a string, got ${describeInput(ipAddress)}`);
+    } else if (ipAddress.length > MAX_ADDRESS_INPUT_LENGTH) {
+      logger.error(
+        `Failed to parse IP: ${describeInput(ipAddress)}: longer than ${MAX_ADDRESS_INPUT_LENGTH} characters`
+      );
     } else {
       try {
         parsedIp = toMatchingForm(ipaddr.parse(ipAddress));
       } catch (error) {
-        // parsedIp stays null, so the miss is cached below like any other
+        // parsedIp stays null; the bounded-length miss is cached below, so repeats are not re-logged
         logger.error(`Failed to parse IP: ${describeInput(ipAddress)}: ${errorMessage(error)}`);
       }
+      // Equivalent spellings of one address share a cache entry
+      cacheKey = parsedIp ? parsedIp.toString() : ipAddress;
     }
 
-    // Equivalent spellings of one address share a cache entry
-    const cacheKey = parsedIp ? parsedIp.toString() : String(ipAddress);
-
     // One read: a separate has()/get() pair can straddle the expiry instant
-    const cachedSource = typeof ipAddress === 'string' ? resultCache.get(cacheKey) : undefined;
+    const cachedSource = cacheKey === null ? undefined : resultCache.get(cacheKey);
 
     if (cachedSource !== undefined) {
       trustedSource = cachedSource;
@@ -926,7 +949,7 @@ const trustedProviders = {
     }
 
     // Negative results are cached too, so repeated unknown addresses stay cheap
-    if (cachedSource === undefined && typeof ipAddress === 'string') {
+    if (cachedSource === undefined && cacheKey !== null) {
       resultCache.set(cacheKey, trustedSource);
     }
 

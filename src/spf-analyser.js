@@ -53,6 +53,22 @@ const extractSpfRecords = (txtAnswers) => {
 };
 
 /**
+ * Returns a name's single SPF record; throws when it has none or several (RFC 7208 §4.5).
+ * @param {string[][]} txtAnswers
+ * @param {string} name - For the error message
+ * @returns {string}
+ */
+const selectSpfRecord = (txtAnswers, name) => {
+  const spfRecords = extractSpfRecords(txtAnswers);
+  if (spfRecords.length !== 1) {
+    throw new Error(
+      spfRecords.length === 0 ? `${name} has no SPF record` : `${name} has ${spfRecords.length} SPF records`
+    );
+  }
+  return /** @type {string} */ (spfRecords[0]);
+};
+
+/**
  * Reads one SPF record, adding its inline IPs to `collected` and its include targets to `includeTargets`.
  * @param {string} spfRecord
  * @param {IpSnapshot} collected
@@ -120,10 +136,7 @@ export const analyseSpf = async (domain, provider) => {
     const includeTargets = [];
 
     // Step 1: read the root record; inline IPs count, and includes are queued
-    const rootRecords = extractSpfRecords(await dns.resolveTxt(domain));
-    for (const spfRecord of rootRecords) {
-      readSpfRecord(spfRecord, collected, includeTargets);
-    }
+    readSpfRecord(selectSpfRecord(await dns.resolveTxt(domain), domain), collected, includeTargets);
 
     // Step 2: resolve the include chain a level at a time. readSpfRecord() appends to
     // includeTargets, so the next level is whatever this one added.
@@ -140,13 +153,14 @@ export const analyseSpf = async (domain, provider) => {
 
       for (const [resultIndex, result] of lookupResults.entries()) {
         const target = currentLevel[resultIndex] ?? '';
-        if (result.status === 'fulfilled') {
-          for (const spfRecord of extractSpfRecords(result.value)) {
-            readSpfRecord(spfRecord, collected, includeTargets);
+        try {
+          if (result.status === 'rejected') {
+            throw result.reason;
           }
-        } else {
+          readSpfRecord(selectSpfRecord(result.value, target), collected, includeTargets);
+        } catch (error) {
           failedTargets.push(target);
-          logger.error(`Failed to resolve SPF include ${target} for ${provider.name}: ${errorMessage(result.reason)}`);
+          logger.error(`Failed to resolve SPF include ${target} for ${provider.name}: ${errorMessage(error)}`);
         }
       }
 

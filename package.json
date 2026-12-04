@@ -1,6 +1,6 @@
 {
   "name": "@headwall/trusted-network-providers",
-  "version": "3.5.1",
+  "version": "3.6.0",
   "description": "Trusted network hosts and address ranges.",
   "type": "module",
   "main": "./src/index.js",

@@ -95,6 +95,11 @@ Includes nest (`mailgun.org` → `_spf.mailgun.org` → `_spf1` / `_spf2`), so t
 level at a time, each level resolved in parallel with `Promise.allSettled`, up to RFC 7208's
 limit of 10 DNS lookups. Results are not DNSSEC-validated: [dns-security-guide.md](dns-security-guide.md).
 
+Each name must publish exactly one SPF record (RFC 7208 §4.5). None, or several, at the root fails
+the reload; at an include it counts as unresolved, so the reload is incomplete. Without this, an
+include whose SPF record vanished while other TXT records stayed would shrink the provider
+silently.
+
 ## Conventions
 
 House style is enforced by lint where it can be. The house plugin adds three rules:

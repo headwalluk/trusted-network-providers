@@ -19,6 +19,9 @@ const MAX_ENTRIES_PER_PROVIDER = 10000;
 // Problems listed individually in an error message before the rest are counted
 const MAX_REPORTED_PROBLEMS = 10;
 
+// ::ffff:0:0/96, the IPv4-mapped IPv6 block
+const MAPPED_BLOCK_PREFIX_LENGTH = 96;
+
 /** @type {Set<(provider: Provider) => void>} */
 const dataReplacedListeners = new Set();
 
@@ -66,6 +69,43 @@ const rangeFamily = (range) => {
 };
 
 /**
+ * True for an IPv4-mapped IPv6 address, or a CIDR of /96 or longer inside ::ffff:0:0/96.
+ * Lookups convert mapped input to IPv4 first, so such an entry could never match.
+ * @param {string} entry - A valid IPv6 address or CIDR
+ * @param {keyof IpPool} listName
+ * @returns {boolean}
+ */
+const isIpv4MappedEntry = (entry, listName) => {
+  const [networkAddress, prefixLength] =
+    listName === 'addresses' ? [ipaddr.parse(entry), MAPPED_BLOCK_PREFIX_LENGTH] : ipaddr.parseCIDR(entry);
+  return (
+    networkAddress.kind() === 'ipv6' &&
+    /** @type {ipaddr.IPv6} */ (networkAddress).isIPv4MappedAddress() &&
+    prefixLength >= MAPPED_BLOCK_PREFIX_LENGTH
+  );
+};
+
+/**
+ * Describes what is wrong with one pool entry, or returns null when it is valid.
+ * @param {IpFamily} family - The pool the entry is listed in
+ * @param {keyof IpPool} listName
+ * @param {unknown} entry
+ * @returns {string | null}
+ */
+const describeEntryProblem = (family, listName, entry) => {
+  const entryFamily = listName === 'addresses' ? addressFamily(entry) : rangeFamily(entry);
+  let problem = null;
+  if (entryFamily === null) {
+    problem = `${family}.${listName}: invalid entry ${JSON.stringify(entry)}`;
+  } else if (entryFamily !== family) {
+    problem = `${family}.${listName}: ${entry} is ${entryFamily}`;
+  } else if (isIpv4MappedEntry(/** @type {string} */ (entry), listName)) {
+    problem = `${family}.${listName}: ${entry} is IPv4-mapped and can never match; list it as IPv4`;
+  }
+  return problem;
+};
+
+/**
  * Lists every structural, syntax and family problem in a snapshot.
  * @param {unknown} snapshot
  * @returns {{ problems: string[], entryCount: number }}
@@ -92,13 +132,10 @@ const findSnapshotProblems = (snapshot) => {
       }
 
       entryCount += entries.length;
-      const familyOf = listName === 'addresses' ? addressFamily : rangeFamily;
       for (const entry of entries) {
-        const entryFamily = familyOf(entry);
-        if (entryFamily === null) {
-          problems.push(`${family}.${listName}: invalid entry ${JSON.stringify(entry)}`);
-        } else if (entryFamily !== family) {
-          problems.push(`${family}.${listName}: ${entry} is ${entryFamily}`);
+        const problem = describeEntryProblem(family, listName, entry);
+        if (problem !== null) {
+          problems.push(problem);
         }
       }
     }
@@ -258,6 +295,7 @@ export {
   MAX_ENTRIES_PER_PROVIDER,
   addressFamily,
   createEmptySnapshot,
+  describeEntryProblem,
   findSnapshotProblems,
   nonBlankLines,
   onProviderDataReplaced,

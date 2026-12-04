@@ -10,7 +10,9 @@ The library fetches IP ranges from external sources (APIs, DNS, bundled JSON ass
 
 All HTTP requests are routed through `secure-http-client.js` which enforces:
 
-- **HTTPS-only** — plain HTTP URLs are rejected, including a redirect that lands on one
+- **HTTPS-only, no redirects** — plain HTTP URLs are rejected, and a feed that answers with a
+  redirect fails rather than being followed, so neither a plain-HTTP hop nor another host can
+  supply provider data
 - **Strict certificate validation** — expired, self-signed, and untrusted certificates are rejected without retry
 - **Timeouts** — requests abort after 30 seconds (configurable), and the deadline covers reading the body, not just the headers
 - **Size limit** — response bodies over 5 MiB are rejected (`maxResponseBytes`)

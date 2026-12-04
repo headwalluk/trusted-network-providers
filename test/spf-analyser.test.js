@@ -241,6 +241,58 @@ describe('spfAnalyser', () => {
       console.error.mockRestore();
     });
 
+    it('should treat an include with no SPF record as unresolved', async () => {
+      mockProvider.ipv4.ranges = ['198.51.100.0/24', '203.0.113.0/24'];
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+
+      mockResolveTxt.mockResolvedValueOnce([['v=spf1 include:_spf1.example.com include:_spf2.example.com ~all']]);
+      mockResolveTxt.mockResolvedValueOnce([['v=spf1 ip4:192.0.2.0/24 ~all']]);
+      mockResolveTxt.mockResolvedValueOnce([['google-site-verification=token']]);
+
+      await expect(spfAnalyser('example.com', mockProvider)).rejects.toThrow(
+        'Incomplete SPF data for test-provider (unresolved: _spf2.example.com); keeping previous data'
+      );
+      expect(mockProvider.ipv4.ranges).toEqual(['198.51.100.0/24', '203.0.113.0/24']);
+      expect(console.error).toHaveBeenCalledWith(expect.stringContaining('_spf2.example.com has no SPF record'));
+
+      console.error.mockRestore();
+    });
+
+    it('should treat an include with several SPF records as unresolved', async () => {
+      mockProvider.ipv4.ranges = ['198.51.100.0/24'];
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+
+      mockResolveTxt.mockResolvedValueOnce([['v=spf1 include:_spf1.example.com ip4:203.0.113.0/24 ~all']]);
+      mockResolveTxt.mockResolvedValueOnce([['v=spf1 ip4:192.0.2.0/24 ~all'], ['v=spf1 ip4:192.0.2.128/25 ~all']]);
+
+      await expect(spfAnalyser('example.com', mockProvider)).rejects.toThrow(/unresolved: _spf1\.example\.com/);
+      expect(mockProvider.ipv4.ranges).toEqual(['198.51.100.0/24']);
+      expect(console.error).toHaveBeenCalledWith(expect.stringContaining('_spf1.example.com has 2 SPF records'));
+
+      console.error.mockRestore();
+    });
+
+    it('should reject a root with several SPF records and keep previous data', async () => {
+      mockProvider.ipv4.ranges = ['198.51.100.0/24'];
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+
+      mockResolveTxt.mockResolvedValueOnce([['v=spf1 ip4:192.0.2.0/24 ~all'], ['v=spf1 ip4:203.0.113.0/24 ~all']]);
+
+      await expect(spfAnalyser('example.com', mockProvider)).rejects.toThrow('example.com has 2 SPF records');
+      expect(mockProvider.ipv4.ranges).toEqual(['198.51.100.0/24']);
+
+      console.error.mockRestore();
+    });
+
+    it('should reject a root with no SPF record', async () => {
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+      mockResolveTxt.mockResolvedValueOnce([['google-site-verification=token']]);
+
+      await expect(spfAnalyser('example.com', mockProvider)).rejects.toThrow('example.com has no SPF record');
+
+      console.error.mockRestore();
+    });
+
     it('should reject a record with an invalid netblock and keep previous data', async () => {
       mockProvider.ipv4.ranges = ['198.51.100.0/24'];
       jest.spyOn(console, 'error').mockImplementation(() => {});

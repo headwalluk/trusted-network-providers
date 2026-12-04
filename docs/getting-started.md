@@ -87,7 +87,8 @@ setInterval(() => trustedProviders.reloadAll(), RELOAD_INTERVAL_MS);
 setInterval(() => trustedProviders.checkStaleness(), STALENESS_CHECK_INTERVAL_MS);
 ```
 
-A failed reload keeps the provider's previous data; see [api.md](api.md#reload-behaviour).
+A failed reload of a built-in provider keeps its previous data; see
+[api.md](api.md#reload-behaviour), which also covers custom providers.
 
 ## Example: a custom provider
 

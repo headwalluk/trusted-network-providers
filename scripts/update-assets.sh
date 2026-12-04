@@ -6,9 +6,10 @@
 # Refreshes the bundled IP address lists from their provider sources.
 #
 # Flow: download every source into a temporary staging directory, validate it,
-# then compare each staged file to the live asset. Only files that actually
-# changed are written back into src/assets/. The checksums manifest is
-# regenerated whenever the bundled data changes.
+# then compare each staged file to the live asset. The checksums manifest is
+# built from the files that will be live, and only then are the changed assets
+# and the manifest published together (publish_assets), so the bundle and its
+# manifest never disagree.
 #
 # HTTPS downloads use TLS 1.2+ and certificate validation. FacebookBot routes
 # come from RADb over WHOIS, which is unauthenticated, so every staged asset
@@ -55,8 +56,11 @@ BUNNYNET_IP6_URL=https://bunnycdn.com/api/system/edgeserverlist/IPv6
 # wget options for secure downloads
 WGET_OPTS="--secure-protocol=TLSv1_2 --https-only --timeout=30 --tries=3"
 
-# Accumulators (populated by commit_asset / the checksums step)
+# Accumulators (populated by plan_asset / the checksums step)
 CHANGED=()
+declare -A NEXT_ASSET=() # live path -> staged replacement, for files that changed
+PUBLISH_QUEUE=()         # live paths to replace, in order
+IS_PUBLISHING=0
 UNCHANGED=()
 
 ##
@@ -78,10 +82,28 @@ if ! STAGE_DIR="$(mktemp -d)" || [ -z "${STAGE_DIR}" ]; then
   exit 1
 fi
 
+# Restores the previous bundle if publishing was interrupted, then removes temporary files
 cleanup() {
+  local live_path backup_path
+  for live_path in "${PUBLISH_QUEUE[@]}"; do
+    rm -f "${live_path}.next"
+    if [ "${IS_PUBLISHING}" = 1 ]; then
+      backup_path="${STAGE_DIR}/backup/$(basename "${live_path}")"
+      if [ -f "${backup_path}" ]; then
+        cp -p "${backup_path}" "${live_path}"
+      else
+        rm -f "${live_path}"
+      fi
+    fi
+  done
+  if [ "${IS_PUBLISHING}" = 1 ]; then
+    echo "ERROR: publishing was interrupted; the previous assets were restored" >&2
+  fi
   rm -rf "${STAGE_DIR}"
 }
 trap cleanup EXIT
+# Signals exit through the EXIT trap, so an interrupt still cleans up
+trap 'exit 1' INT TERM HUP
 
 ##
 # Helpers
@@ -144,10 +166,10 @@ content_same() {
   fi
 }
 
-# commit_asset <staged> <live> <count-type> <unit>
-# Diffs the staged file against the live asset; only writes (and records as
-# CHANGED) when they differ. Otherwise records as UNCHANGED.
-commit_asset() {
+# plan_asset <staged> <live> <count-type> <unit>
+# Diffs the staged file against the live asset and queues it for publishing
+# (recorded as CHANGED) when they differ. Otherwise records it as UNCHANGED.
+plan_asset() {
   local staged="$1" live="$2" ctype="$3" unit="$4"
   local name old new
   name=$(basename "${live}")
@@ -159,7 +181,8 @@ commit_asset() {
   else
     old='new'
     [ -f "${live}" ] && old=$(record_count "${live}" "${ctype}")
-    mv "${staged}" "${live}"
+    NEXT_ASSET["${live}"]="${staged}"
+    PUBLISH_QUEUE+=("${live}")
     echo "  UPDATED:   ${name}  (${old} -> ${new} ${unit})"
     CHANGED+=("${name}  (${old} -> ${new} ${unit})")
   fi
@@ -273,23 +296,23 @@ validate_json "${BUNNYNET_IP6_STAGE}" 'type == "array" and length > 0' "BunnyNet
 validate_asset addresses "${BUNNYNET_IP6_STAGE}" "${ASSETS_DIR}/bunnynet-ip6s.json" "BunnyNet IPv6"
 
 ##
-# All downloads validated — now diff each against the live asset and commit
-# only what changed.
+# All downloads validated: diff each against the live asset and queue only what
+# changed. Nothing in src/assets/ is written until publish_assets.
 #
 echo ""
 echo "Comparing against bundled assets..."
-commit_asset "${FB_STAGE_V4}" "${ASSETS_DIR}/facebookbot-ip4s.txt" lines routes
-commit_asset "${FB_STAGE_V6}" "${ASSETS_DIR}/facebookbot-ip6s.txt" lines routes
-commit_asset "${GOOGLEBOT_STAGE}" "${ASSETS_DIR}/googlebot-ips.json" prefixes prefixes
-commit_asset "${GOOGLE_SPECIAL_STAGE}" "${ASSETS_DIR}/google-special-crawlers.json" prefixes prefixes
-commit_asset "${GOOGLE_USER_FETCHERS_STAGE}" "${ASSETS_DIR}/google-user-fetchers.json" prefixes prefixes
-commit_asset "${BINGBOT_STAGE}" "${ASSETS_DIR}/bingbot-ips.json" prefixes prefixes
-commit_asset "${APPLEBOT_STAGE}" "${ASSETS_DIR}/applebot-ips.json" prefixes prefixes
-commit_asset "${GPTBOT_STAGE}" "${ASSETS_DIR}/gptbot-ips.json" prefixes prefixes
-commit_asset "${OAI_SEARCHBOT_STAGE}" "${ASSETS_DIR}/oai-searchbot-ips.json" prefixes prefixes
-commit_asset "${CHATGPT_USER_STAGE}" "${ASSETS_DIR}/chatgpt-user-ips.json" prefixes prefixes
-commit_asset "${BUNNYNET_IP4_STAGE}" "${ASSETS_DIR}/bunnynet-ip4s.json" array addresses
-commit_asset "${BUNNYNET_IP6_STAGE}" "${ASSETS_DIR}/bunnynet-ip6s.json" array addresses
+plan_asset "${FB_STAGE_V4}" "${ASSETS_DIR}/facebookbot-ip4s.txt" lines routes
+plan_asset "${FB_STAGE_V6}" "${ASSETS_DIR}/facebookbot-ip6s.txt" lines routes
+plan_asset "${GOOGLEBOT_STAGE}" "${ASSETS_DIR}/googlebot-ips.json" prefixes prefixes
+plan_asset "${GOOGLE_SPECIAL_STAGE}" "${ASSETS_DIR}/google-special-crawlers.json" prefixes prefixes
+plan_asset "${GOOGLE_USER_FETCHERS_STAGE}" "${ASSETS_DIR}/google-user-fetchers.json" prefixes prefixes
+plan_asset "${BINGBOT_STAGE}" "${ASSETS_DIR}/bingbot-ips.json" prefixes prefixes
+plan_asset "${APPLEBOT_STAGE}" "${ASSETS_DIR}/applebot-ips.json" prefixes prefixes
+plan_asset "${GPTBOT_STAGE}" "${ASSETS_DIR}/gptbot-ips.json" prefixes prefixes
+plan_asset "${OAI_SEARCHBOT_STAGE}" "${ASSETS_DIR}/oai-searchbot-ips.json" prefixes prefixes
+plan_asset "${CHATGPT_USER_STAGE}" "${ASSETS_DIR}/chatgpt-user-ips.json" prefixes prefixes
+plan_asset "${BUNNYNET_IP4_STAGE}" "${ASSETS_DIR}/bunnynet-ip4s.json" array addresses
+plan_asset "${BUNNYNET_IP6_STAGE}" "${ASSETS_DIR}/bunnynet-ip6s.json" array addresses
 
 ##
 # Regenerate the checksums manifest from the (post-commit) live assets. The
@@ -298,6 +321,9 @@ commit_asset "${BUNNYNET_IP6_STAGE}" "${ASSETS_DIR}/bunnynet-ip6s.json" array ad
 # unchanged run stays a no-op in git.
 #
 sha() { sha256sum "$1" | cut -d' ' -f1; }
+
+# next_asset <live> -> the file that will be live after publishing
+next_asset() { echo "${NEXT_ASSET[$1]:-$1}"; }
 
 NEW_CHECKSUMS="${STAGE_DIR}/checksums.json"
 CURRENT_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
@@ -308,62 +334,62 @@ cat >"${NEW_CHECKSUMS}" <<EOF
   "providers": {
     "googlebot": {
       "url": "${GOOGLEBOT_URL}",
-      "sha256": "$(sha "${ASSETS_DIR}/googlebot-ips.json")",
+      "sha256": "$(sha "$(next_asset "${ASSETS_DIR}/googlebot-ips.json")")",
       "comment": "Bundled asset - checksum verified on load"
     },
     "google-special-crawlers": {
       "url": "${GOOGLE_SPECIAL_URL}",
-      "sha256": "$(sha "${ASSETS_DIR}/google-special-crawlers.json")",
+      "sha256": "$(sha "$(next_asset "${ASSETS_DIR}/google-special-crawlers.json")")",
       "comment": "Bundled asset - checksum verified on load"
     },
     "google-user-fetchers": {
       "url": "${GOOGLE_USER_FETCHERS_URL}",
-      "sha256": "$(sha "${ASSETS_DIR}/google-user-fetchers.json")",
+      "sha256": "$(sha "$(next_asset "${ASSETS_DIR}/google-user-fetchers.json")")",
       "comment": "Bundled asset - checksum verified on load"
     },
     "bingbot": {
       "url": "${BINGBOT_URL}",
-      "sha256": "$(sha "${ASSETS_DIR}/bingbot-ips.json")",
+      "sha256": "$(sha "$(next_asset "${ASSETS_DIR}/bingbot-ips.json")")",
       "comment": "Bundled asset - checksum verified on load"
     },
     "applebot": {
       "url": "${APPLEBOT_URL}",
-      "sha256": "$(sha "${ASSETS_DIR}/applebot-ips.json")",
+      "sha256": "$(sha "$(next_asset "${ASSETS_DIR}/applebot-ips.json")")",
       "comment": "Bundled asset - checksum verified on load"
     },
     "gptbot": {
       "url": "${GPTBOT_URL}",
-      "sha256": "$(sha "${ASSETS_DIR}/gptbot-ips.json")",
+      "sha256": "$(sha "$(next_asset "${ASSETS_DIR}/gptbot-ips.json")")",
       "comment": "Bundled asset - checksum verified on load"
     },
     "oai-searchbot": {
       "url": "${OAI_SEARCHBOT_URL}",
-      "sha256": "$(sha "${ASSETS_DIR}/oai-searchbot-ips.json")",
+      "sha256": "$(sha "$(next_asset "${ASSETS_DIR}/oai-searchbot-ips.json")")",
       "comment": "Bundled asset - checksum verified on load"
     },
     "chatgpt-user": {
       "url": "${CHATGPT_USER_URL}",
-      "sha256": "$(sha "${ASSETS_DIR}/chatgpt-user-ips.json")",
+      "sha256": "$(sha "$(next_asset "${ASSETS_DIR}/chatgpt-user-ips.json")")",
       "comment": "Bundled asset - checksum verified on load"
     },
     "bunnynet-ipv4": {
       "url": "${BUNNYNET_IP4_URL}",
-      "sha256": "$(sha "${ASSETS_DIR}/bunnynet-ip4s.json")",
+      "sha256": "$(sha "$(next_asset "${ASSETS_DIR}/bunnynet-ip4s.json")")",
       "comment": "Bundled asset - checksum verified on load"
     },
     "bunnynet-ipv6": {
       "url": "${BUNNYNET_IP6_URL}",
-      "sha256": "$(sha "${ASSETS_DIR}/bunnynet-ip6s.json")",
+      "sha256": "$(sha "$(next_asset "${ASSETS_DIR}/bunnynet-ip6s.json")")",
       "comment": "Bundled asset - checksum verified on load"
     },
     "facebookbot-ipv4": {
       "url": "whois.radb.net -i origin AS32934 (IPv4 routes)",
-      "sha256": "$(sha "${ASSETS_DIR}/facebookbot-ip4s.txt")",
+      "sha256": "$(sha "$(next_asset "${ASSETS_DIR}/facebookbot-ip4s.txt")")",
       "comment": "Bundled asset - checksum verified on load"
     },
     "facebookbot-ipv6": {
       "url": "whois.radb.net -i origin AS32934 (IPv6 routes)",
-      "sha256": "$(sha "${ASSETS_DIR}/facebookbot-ip6s.txt")",
+      "sha256": "$(sha "$(next_asset "${ASSETS_DIR}/facebookbot-ip6s.txt")")",
       "comment": "Bundled asset - checksum verified on load"
     },
     "stripe-api": {
@@ -389,9 +415,40 @@ if [ -f "${CHECKSUMS_FILE}" ] &&
   echo "  unchanged: checksums.json"
   UNCHANGED+=("checksums.json")
 else
-  mv "${NEW_CHECKSUMS}" "${CHECKSUMS_FILE}"
+  NEXT_ASSET["${CHECKSUMS_FILE}"]="${NEW_CHECKSUMS}"
+  PUBLISH_QUEUE+=("${CHECKSUMS_FILE}")
   echo "  UPDATED:   checksums.json"
   CHANGED+=("checksums.json")
+fi
+
+##
+# Publish: copy every queued file beside its target and back up the live copy.
+# A failure there leaves src/assets/ untouched. Then rename each into place;
+# the EXIT trap restores the backups if this phase is interrupted.
+#
+publish_assets() {
+  local live_path
+  mkdir -p "${STAGE_DIR}/backup"
+  for live_path in "${PUBLISH_QUEUE[@]}"; do
+    if ! cp "${NEXT_ASSET[${live_path}]}" "${live_path}.next"; then
+      echo "ERROR: Failed to write ${live_path}.next" >&2
+      exit 1
+    fi
+    if [ -f "${live_path}" ] && ! cp -p "${live_path}" "${STAGE_DIR}/backup/$(basename "${live_path}")"; then
+      echo "ERROR: Failed to back up ${live_path}" >&2
+      exit 1
+    fi
+  done
+
+  IS_PUBLISHING=1
+  for live_path in "${PUBLISH_QUEUE[@]}"; do
+    mv "${live_path}.next" "${live_path}"
+  done
+  IS_PUBLISHING=0
+}
+
+if [ ${#PUBLISH_QUEUE[@]} -gt 0 ]; then
+  publish_assets
 fi
 
 ##

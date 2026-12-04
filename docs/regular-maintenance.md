@@ -63,8 +63,11 @@ Unchanged (6): facebookbot-ip4s.txt facebookbot-ip6s.txt googlebot-ips.json ...
 | `10` | One or more assets changed (written) | Review the diff, then patch-bump + changelog (see below). |
 | `1`  | Error (network/validation failure)   | Nothing was written. Investigate; do **not** commit.      |
 
-The flow is atomic: a failure midway leaves every live asset untouched, so you
-never end up with a half-updated bundle.
+Nothing in `src/assets/` is written until every download has been validated and the new
+`checksums.json` has been built from the files about to go live. The changed files are then copied
+beside their targets and renamed into place together. A failure while copying leaves the live
+assets untouched; an interrupt during the renames restores the previous assets from a backup. Either
+way the bundle and its manifest never disagree.
 
 ## When assets change (exit 10)
 
