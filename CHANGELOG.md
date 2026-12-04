@@ -6,6 +6,20 @@ All notable changes are listed here. From 3.5.0 the format follows
 
 ## [Unreleased]
 
+## [3.5.1] - 2026-12-04
+
+Bundled IP asset refresh. Data only; no code changes.
+
+### Changed
+
+- **ChatGPT-User:** 237 → 366 prefixes. OpenAI's feed of 4 Dec 2026 adds 130
+  `/28`s (Azure ranges, like the existing entries) and drops one
+  (`135.222.99.32/28`). The largest single change to this feed so far.
+- **BunnyNet:** IPv4 587 → 607 addresses, IPv6 339 → 350.
+- **FacebookBot:** IPv4 439 → 449 routes, IPv6 656 → 669.
+- Unchanged: Googlebot, Google Special Crawlers, Google User-Triggered Fetchers,
+  Bingbot, Applebot, GPTBot, OAI-SearchBot.
+
 ## [3.5.0] - 2026-12-04
 
 Brings the codebase up to the house style used across Headwall's Node projects.
