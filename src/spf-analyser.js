@@ -1,37 +1,25 @@
 /**
- * spf-analyser.js
- *
- * Extracts IP addresses from DNS SPF (Sender Policy Framework) records.
- *
- * Handles both shapes an SPF record can take: `ip4:`/`ip6:` directives written
- * inline, and `include:` targets whose own records carry them. Google flattened
- * _spf.google.com from the second shape to the first, so reading only includes
- * silently yields nothing.
- *
- * SECURITY WARNING: This module does NOT perform DNSSEC validation.
- * DNS responses are not cryptographically verified and could be spoofed
- * via DNS poisoning attacks.
- *
- * Mitigations:
- * - Use DNSSEC-validating DNS resolvers (e.g., 1.1.1.1, 8.8.8.8)
- * - Unregister the provider entirely, if runtime DNS is unacceptable
- * - Verify DNS records out-of-band when possible
- *
- * See docs/dns-security-guide.md.
+ * Extracts IP addresses from DNS SPF records: inline ip4:/ip6: directives and nested include:
+ * targets (docs/development.md#spf-resolution). Not DNSSEC-validated (docs/dns-security-guide.md).
  */
 
+/** @import { IpSnapshot, Provider } from './types.js' */
+
 import dns from 'node:dns/promises';
-import logger from './utils/logger.js';
+import { errorMessage } from './errors.js';
+import * as logger from './utils/logger.js';
 import { createEmptySnapshot, replaceProviderData } from './utils/provider-data.js';
 
-// RFC 7208 §4.6.4 caps an SPF evaluation at 10 DNS-querying mechanisms. Includes
-// nest — mailgun.org points at _spf.mailgun.org, which points at _spf1/_spf2 —
-// so resolution walks the chain rather than stopping at the first level.
+// RFC 7208 §4.6.4: at most 10 DNS-querying mechanisms per evaluation
 const MAX_SPF_DNS_LOOKUPS = 10;
 
+const IP4_DIRECTIVE = 'ip4:';
+const IP6_DIRECTIVE = 'ip6:';
+
 /**
- * Join one TXT answer's fragments into a single record string.
- * DNS splits TXT records longer than 255 characters across several strings.
+ * Joins one TXT answer's fragments (DNS splits records over 255 characters) into a record string.
+ * @param {unknown} txtAnswer
+ * @returns {string}
  */
 const joinTxtFragments = (txtAnswer) => {
   let record = '';
@@ -46,9 +34,12 @@ const joinTxtFragments = (txtAnswer) => {
 };
 
 /**
- * Reduce a resolveTxt() result to the SPF records it contains.
+ * Reduces a resolveTxt() result to the SPF records it contains.
+ * @param {string[][]} txtAnswers
+ * @returns {string[]}
  */
 const extractSpfRecords = (txtAnswers) => {
+  /** @type {string[]} */
   const spfRecords = [];
 
   for (const txtAnswer of txtAnswers) {
@@ -62,8 +53,10 @@ const extractSpfRecords = (txtAnswers) => {
 };
 
 /**
- * Read one SPF record, adding its inline IPs to `collected` and its include
- * targets to `includeTargets`.
+ * Reads one SPF record, adding its inline IPs to `collected` and its include targets to `includeTargets`.
+ * @param {string} spfRecord
+ * @param {IpSnapshot} collected
+ * @param {string[]} includeTargets
  */
 const readSpfRecord = (spfRecord, collected, includeTargets) => {
   const fields = spfRecord.split(' ');
@@ -73,10 +66,11 @@ const readSpfRecord = (spfRecord, collected, includeTargets) => {
 
     if (field.startsWith('include:')) {
       // Only a bare "include:domain" is usable; anything with further colons is malformed.
-      if (components.length === 2 && !includeTargets.includes(components[1])) {
-        includeTargets.push(components[1]);
+      const includeTarget = components[1];
+      if (components.length === 2 && includeTarget && !includeTargets.includes(includeTarget)) {
+        includeTargets.push(includeTarget);
       }
-    } else if (components[0] === 'ip4') {
+    } else if (field.startsWith(IP4_DIRECTIVE)) {
       // Exactly one colon; anything else is malformed rather than truncated into an address
       const possibleAddress = components[1];
       if (components.length === 2 && possibleAddress) {
@@ -86,11 +80,11 @@ const readSpfRecord = (spfRecord, collected, includeTargets) => {
           collected.ipv4.addresses.push(possibleAddress);
         }
       }
-    } else if (components[0] === 'ip6') {
-      // IPv6 uses colon notation, so we can't split on ':' — use substring instead
-      const possibleAddress = field.substring(4); // Skip "ip6:"
+    } else if (field.startsWith(IP6_DIRECTIVE)) {
+      // IPv6 contains colons, so take everything after the directive rather than splitting
+      const possibleAddress = field.substring(IP6_DIRECTIVE.length);
       if (!possibleAddress) {
-        // An empty ip6: directive carries nothing
+        // Empty directive; nothing to add.
       } else if (possibleAddress.indexOf('/') > 0) {
         collected.ipv6.ranges.push(possibleAddress);
       } else {
@@ -100,29 +94,39 @@ const readSpfRecord = (spfRecord, collected, includeTargets) => {
   }
 };
 
-/** Total number of addresses and ranges gathered across both IP versions. */
+/**
+ * Returns the number of addresses and ranges across both families.
+ * @param {IpSnapshot} collected
+ * @returns {number}
+ */
 const countCollected = (collected) =>
   collected.ipv4.addresses.length +
   collected.ipv4.ranges.length +
   collected.ipv6.addresses.length +
   collected.ipv6.ranges.length;
 
-export default async (domain, provider) => {
+/**
+ * Resolves a domain's SPF record and its includes, then installs the IPs found into the provider.
+ * Throws, keeping the previous data, when the result is empty or incomplete.
+ * @param {string} domain
+ * @param {Provider} provider
+ */
+export const analyseSpf = async (domain, provider) => {
   try {
     const collected = createEmptySnapshot();
+    /** @type {string[]} */
     const failedTargets = [];
+    /** @type {string[]} */
     const includeTargets = [];
 
-    // Step 1: Read the root record — inline IPs count, and includes are queued
+    // Step 1: read the root record; inline IPs count, and includes are queued
     const rootRecords = extractSpfRecords(await dns.resolveTxt(domain));
     for (const spfRecord of rootRecords) {
       readSpfRecord(spfRecord, collected, includeTargets);
     }
 
-    // Step 2: Walk the include chain a level at a time, resolving each level in
-    // parallel. readSpfRecord() appends anything it finds to includeTargets, so
-    // the next level is whatever this one added. allSettled (not all) lets some
-    // lookups fail without losing the rest.
+    // Step 2: resolve the include chain a level at a time. readSpfRecord() appends to
+    // includeTargets, so the next level is whatever this one added.
     const resolvedTargets = new Set();
     let pendingTargets = includeTargets.filter((target) => !resolvedTargets.has(target));
 
@@ -134,17 +138,15 @@ export default async (domain, provider) => {
 
       const lookupResults = await Promise.allSettled(currentLevel.map((target) => dns.resolveTxt(target)));
 
-      for (let resultIndex = 0; resultIndex < lookupResults.length; resultIndex++) {
-        const result = lookupResults[resultIndex];
+      for (const [resultIndex, result] of lookupResults.entries()) {
+        const target = currentLevel[resultIndex] ?? '';
         if (result.status === 'fulfilled') {
           for (const spfRecord of extractSpfRecords(result.value)) {
             readSpfRecord(spfRecord, collected, includeTargets);
           }
         } else {
-          failedTargets.push(currentLevel[resultIndex]);
-          logger.error(
-            `Failed to resolve SPF include ${currentLevel[resultIndex]} for ${provider.name}: ${result.reason.message}`
-          );
+          failedTargets.push(target);
+          logger.error(`Failed to resolve SPF include ${target} for ${provider.name}: ${errorMessage(result.reason)}`);
         }
       }
 
@@ -158,9 +160,7 @@ export default async (domain, provider) => {
       );
     }
 
-    // Step 3: Install the result only if it is complete and non-empty. A failure
-    // throws so reloadAll() reports the provider as failed and its last-updated
-    // time does not advance; the previous data stays in place.
+    // Step 3: install only a complete, non-empty result; throwing keeps the previous data
     if (countCollected(collected) === 0) {
       throw new Error(`No SPF netblocks found for ${provider.name}; keeping previous data`);
     }
@@ -181,7 +181,7 @@ export default async (domain, provider) => {
       );
     }
   } catch (error) {
-    logger.error(`Failed to analyse SPF records for ${provider.name}: ${error.message}`);
+    logger.error(`Failed to analyse SPF records for ${provider.name}: ${errorMessage(error)}`);
     throw error;
   }
 };

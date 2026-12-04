@@ -1,54 +1,72 @@
 /**
- * index.js
+ * The provider registry and IP lookup: a singleton with lifecycle events, a parsed-range cache
+ * and a TTL result cache. Architecture: docs/development.md.
  */
+
+/** @import { IpFamily } from './types.js' */
+/** @typedef {import('./types.js').IpPool} IpPool */
+/** @typedef {import('./types.js').Provider} Provider */
+/** @typedef {import('./types.js').ProviderInput} ProviderInput */
+/** @typedef {import('./types.js').ProviderState} ProviderState */
+/** @typedef {import('./types.js').ProviderStatus} ProviderStatus */
 
 import { EventEmitter } from 'node:events';
 import ipaddr from 'ipaddr.js';
 import { LRUCache } from './lru-cache.js';
 import { TTLCache } from './ttl-cache.js';
-import logger from './utils/logger.js';
+import * as logger from './utils/logger.js';
+import { errorMessage } from './errors.js';
 import { addressFamily, onProviderDataReplaced, rangeFamily } from './utils/provider-data.js';
 import { PROVIDER_CATEGORIES, PROVIDER_CATEGORY_AI_CRAWLER } from './categories.js';
-import privateProvider from './providers/private.js';
-import googlebotProvider from './providers/googlebot.js';
-import googleSpecialCrawlersProvider from './providers/google-special-crawlers.js';
-import googleUserFetchersProvider from './providers/google-user-fetchers.js';
-import bingbotProvider from './providers/bingbot.js';
-import applebotProvider from './providers/applebot.js';
-import gptbotProvider from './providers/gptbot.js';
-import oaiSearchbotProvider from './providers/oai-searchbot.js';
-import chatgptUserProvider from './providers/chatgpt-user.js';
-import googleWorkspaceProvider from './providers/google-workspace.js';
-import googleServicesProvider from './providers/google-services.js';
-import stripeApiProvider from './providers/stripe-api.js';
-import stripeWebhooksProvider from './providers/stripe-webhooks.js';
-import opayoProvider from './providers/opayo.js';
-import paypalProvider from './providers/paypal.js';
-import outlookProvider from './providers/outlook.js';
-import cloudflareDnsProvider from './providers/cloudflare-dns.js';
-import cloudflareProvider from './providers/cloudflare.js';
-import openDnsProvider from './providers/opendns.js';
-import quad9Provider from './providers/quad9.js';
-import ezoicProvider from './providers/ezoic.js';
-import shipHeroProvider from './providers/ship-hero.js';
-import bunnynetProvider from './providers/bunnynet.js';
-import semrushProvider from './providers/semrush.js';
-import ahrefsbotProvider from './providers/ahrefsbot.js';
-import facebookbotProvider from './providers/facebookbot.js';
-import brevoProvider from './providers/brevo.js';
-import getTermsProvider from './providers/get-terms.js';
-import labrikaProvider from './providers/labrika.js';
-import mailgunProvider from './providers/mailgun.js';
+import { privateProvider } from './providers/private.js';
+import { googlebotProvider } from './providers/googlebot.js';
+import { googleSpecialCrawlersProvider } from './providers/google-special-crawlers.js';
+import { googleUserFetchersProvider } from './providers/google-user-fetchers.js';
+import { bingbotProvider } from './providers/bingbot.js';
+import { applebotProvider } from './providers/applebot.js';
+import { gptbotProvider } from './providers/gptbot.js';
+import { oaiSearchbotProvider } from './providers/oai-searchbot.js';
+import { chatgptUserProvider } from './providers/chatgpt-user.js';
+import { googleWorkspaceProvider } from './providers/google-workspace.js';
+import { googleServicesProvider } from './providers/google-services.js';
+import { stripeApiProvider } from './providers/stripe-api.js';
+import { stripeWebhooksProvider } from './providers/stripe-webhooks.js';
+import { opayoProvider } from './providers/opayo.js';
+import { paypalProvider } from './providers/paypal.js';
+import { outlookProvider } from './providers/outlook.js';
+import { cloudflareDnsProvider } from './providers/cloudflare-dns.js';
+import { cloudflareProvider } from './providers/cloudflare.js';
+import { openDnsProvider } from './providers/opendns.js';
+import { quad9Provider } from './providers/quad9.js';
+import { ezoicProvider } from './providers/ezoic.js';
+import { shipHeroProvider } from './providers/ship-hero.js';
+import { bunnynetProvider } from './providers/bunnynet.js';
+import { semrushProvider } from './providers/semrush.js';
+import { ahrefsbotProvider } from './providers/ahrefsbot.js';
+import { facebookbotProvider } from './providers/facebookbot.js';
+import { brevoProvider } from './providers/brevo.js';
+import { getTermsProvider } from './providers/get-terms.js';
+import { labrikaProvider } from './providers/labrika.js';
+import { mailgunProvider } from './providers/mailgun.js';
 
-// Constants for IP address versions
+/** @type {IpFamily} */
 const IP_VERSION_V4 = 'ipv4';
+/** @type {IpFamily} */
 const IP_VERSION_V6 = 'ipv6';
+/** @type {readonly IpFamily[]} */
+const IP_FAMILIES = [IP_VERSION_V4, IP_VERSION_V6];
 
-// Constants for provider states
+/** @type {ProviderState} */
 const PROVIDER_STATE_READY = 'ready';
+/** @type {ProviderState} */
 const PROVIDER_STATE_LOADING = 'loading';
+/** @type {ProviderState} */
 const PROVIDER_STATE_ERROR = 'error';
+/** @type {ProviderState} */
 const PROVIDER_STATE_STALE = 'stale';
+
+const MS_PER_MINUTE = 60 * 1000;
+const MS_PER_HOUR = 60 * MS_PER_MINUTE;
 
 // Input validation limits
 const MAX_PROVIDERS = 100; // Maximum number of providers that can be registered
@@ -56,8 +74,29 @@ const MAX_IPS_PER_PROVIDER = 10000; // Maximum combined IPs and ranges per provi
 const MAX_PARSED_ADDRESSES = 5000; // Maximum parsed CIDR ranges to cache (LRU)
 const MAX_CACHED_RESULTS = 10000; // Maximum IP lookup results to cache (TTL + LRU)
 const MAX_LOGGED_INPUT_LENGTH = 64; // Longest lookup input echoed into an error log
-const DEFAULT_RESULT_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour default TTL for IP lookup results
+const DEFAULT_RESULT_CACHE_TTL_MS = MS_PER_HOUR;
+const DEFAULT_STALENESS_THRESHOLD_MS = 24 * MS_PER_HOUR;
 
+// Addresses runTests() expects no provider to claim
+const UNTRUSTED_TEST_ADDRESSES = ['192.42.116.182', '123.123.123.123'];
+const UNTRUSTED_LABEL = '_wild_';
+
+/** @typedef {{ provider: string, error: unknown, timestamp: number }} ReloadErrorPayload */
+
+/**
+ * Payloads of the lifecycle events, keyed by event name; 'error' is a deprecated alias of 'reload:error'.
+ * @typedef {{
+ *   'reload:start': { provider: string },
+ *   'reload:success': { provider: string, timestamp: number },
+ *   'reload:error': ReloadErrorPayload,
+ *   'error': ReloadErrorPayload,
+ *   'stale': { provider: string, lastUpdated: number, staleDuration: number, timestamp: number },
+ * }} ProviderEvents
+ */
+
+/** @typedef {{ state: ProviderState, lastUpdated: number | null, lastError: unknown }} ProviderMetadata */
+
+/** @type {Provider[]} */
 const defaultProviders = [
   privateProvider,
   googlebotProvider,
@@ -91,40 +130,23 @@ const defaultProviders = [
   mailgunProvider,
 ];
 
+/** CIDR string → parsed range. @type {LRUCache<string, [ipaddr.IPv4 | ipaddr.IPv6, number]>} */
 const parsedAddresses = new LRUCache(MAX_PARSED_ADDRESSES);
 
-// Provider exact-address string → canonical form (or null if unparseable)
+/** Provider exact-address string → canonical form, or null if unparseable. @type {LRUCache<unknown, string | null>} */
 const canonicalAddresses = new LRUCache(MAX_PARSED_ADDRESSES);
 
-/**
- * Result cache for IP lookups with TTL.
- * Caches the result (provider name or null) for each IP address.
- * @type {TTLCache}
- */
 let resultCacheTtlMs = DEFAULT_RESULT_CACHE_TTL_MS;
+
+/** Lookup address → provider name, or null for a miss. @type {TTLCache<string, string | null>} */
 let resultCache = new TTLCache(MAX_CACHED_RESULTS, resultCacheTtlMs);
 
-/**
- * Provider metadata tracking.
- * Maps provider name → { state, lastUpdated, lastError }
- * @type {Map<string, { state: string, lastUpdated: number|null, lastError: Error|null }>}
- */
+/** @type {Map<string, ProviderMetadata>} */
 const providerMetadata = new Map();
 
-/**
- * Event emitter for provider lifecycle events.
- * Consumers can listen to events like 'reload', 'error', and 'stale'.
- * @type {EventEmitter}
- */
 const events = new EventEmitter();
 
-/**
- * Configurable staleness threshold in milliseconds.
- * Providers that haven't been updated within this duration are marked as stale.
- * Default: 24 hours (86400000 ms)
- * @type {number}
- */
-let stalenessThresholdMs = 24 * 60 * 60 * 1000;
+let stalenessThresholdMs = DEFAULT_STALENESS_THRESHOLD_MS;
 
 /** Clears every cache derived from provider data. */
 const clearLookupCaches = () => {
@@ -137,29 +159,41 @@ const clearLookupCaches = () => {
 // direct reload()/reloadFromWeb() calls that bypass reloadAll()
 onProviderDataReplaced(clearLookupCaches);
 
-/** Returns the address in the form used for matching: IPv4-mapped IPv6 becomes IPv4. */
+/**
+ * Returns the address in the form used for matching: IPv4-mapped IPv6 becomes IPv4.
+ * @param {ipaddr.IPv4 | ipaddr.IPv6} parsedIp
+ * @returns {ipaddr.IPv4 | ipaddr.IPv6}
+ */
 const toMatchingForm = (parsedIp) => {
   let matchingIp = parsedIp;
-  if (parsedIp.kind() === IP_VERSION_V6 && parsedIp.isIPv4MappedAddress()) {
+  if (parsedIp instanceof ipaddr.IPv6 && parsedIp.isIPv4MappedAddress()) {
     matchingIp = parsedIp.toIPv4Address();
   }
   return matchingIp;
 };
 
-/** Returns the canonical string for a provider's exact address, or null if it does not parse. */
+/**
+ * Returns the canonical string for a provider's exact address, or null if it does not parse.
+ * @param {unknown} address
+ * @returns {string | null}
+ */
 const canonicalAddress = (address) => {
-  if (!canonicalAddresses.has(address)) {
-    let canonical = null;
-    if (typeof address === 'string' && ipaddr.isValid(address)) {
-      canonical = toMatchingForm(ipaddr.parse(address)).toString();
-    }
+  let canonical = canonicalAddresses.get(address);
+  if (canonical === undefined) {
+    canonical =
+      typeof address === 'string' && ipaddr.isValid(address) ? toMatchingForm(ipaddr.parse(address)).toString() : null;
     canonicalAddresses.set(address, canonical);
   }
-  return canonicalAddresses.get(address);
+  return canonical;
 };
 
-/** Returns a log-safe rendering of an arbitrary lookup input. */
+/**
+ * Returns a log-safe rendering of an arbitrary lookup input.
+ * @param {unknown} input
+ * @returns {string}
+ */
 const describeInput = (input) => {
+  /** @type {string} */
   let description = typeof input;
   if (typeof input === 'string') {
     description = JSON.stringify(input.slice(0, MAX_LOGGED_INPUT_LENGTH));
@@ -171,30 +205,9 @@ const describeInput = (input) => {
 };
 
 /**
- * @typedef {Object} Provider
- * @property {string} name - The display name of the provider
- * @property {string} [category] - Group this provider belongs to, e.g. 'ai-crawler'. See src/categories.js
- * @property {string[]} [testAddresses] - Sample IP addresses for testing
- * @property {Function|Function[]} [reload] - Function(s) to reload provider data
- * @property {Object} ipv4 - IPv4 configuration
- * @property {string[]} ipv4.addresses - Individual IPv4 addresses
- * @property {string[]} ipv4.ranges - IPv4 CIDR ranges
- * @property {Object} ipv6 - IPv6 configuration
- * @property {string[]} ipv6.addresses - Individual IPv6 addresses
- * @property {string[]} ipv6.ranges - IPv6 CIDR ranges
- */
-
-/**
- * Validates a provider configuration before adding it.
- * Checks:
- * - Provider count doesn't exceed MAX_PROVIDERS
- * - Total IPs per provider doesn't exceed MAX_IPS_PER_PROVIDER
- * - All CIDR ranges are valid
- *
- * @param {Provider} provider - The provider to validate
- * @param {number} currentProviderCount - The current number of registered providers
- * @throws {Error} If validation fails
- * @returns {void}
+ * Throws if the registry is full, or the provider is malformed, oversized or holds invalid entries.
+ * @param {ProviderInput} provider
+ * @param {number} currentProviderCount
  */
 function validateProvider(provider, currentProviderCount) {
   // Check max providers limit
@@ -203,10 +216,13 @@ function validateProvider(provider, currentProviderCount) {
   }
 
   // Each list is optional (absent lists become empty on registration) but must be an array
+  /** @type {{ family: IpFamily, listName: 'addresses' | 'ranges', entries: unknown[] }[]} */
   const lists = [];
+  /** @type {string[]} */
   const structureProblems = [];
-  for (const family of [IP_VERSION_V4, IP_VERSION_V6]) {
-    for (const listName of ['addresses', 'ranges']) {
+  for (const family of IP_FAMILIES) {
+    for (const listName of /** @type {const} */ (['addresses', 'ranges'])) {
+      /** @type {unknown} */
       const entries = provider[family]?.[listName] ?? [];
       if (Array.isArray(entries)) {
         lists.push({ family, listName, entries });
@@ -229,13 +245,14 @@ function validateProvider(provider, currentProviderCount) {
 
   const invalidRanges = lists
     .filter((list) => list.listName === 'ranges')
-    .flatMap((list) => list.entries.filter((range) => !ipaddr.isValidCIDR(range)));
+    .flatMap((list) => list.entries.filter((range) => typeof range !== 'string' || !ipaddr.isValidCIDR(range)));
 
   if (invalidRanges.length > 0) {
     throw new Error(`Provider "${provider.name}" contains invalid CIDR ranges: ${invalidRanges.join(', ')}`);
   }
 
   // Every entry must parse and belong to its pool's family
+  /** @type {string[]} */
   const entryProblems = [];
   for (const { family, listName, entries } of lists) {
     const familyOf = listName === 'addresses' ? addressFamily : rangeFamily;
@@ -253,8 +270,7 @@ function validateProvider(provider, currentProviderCount) {
     throw new Error(`Provider "${provider.name}" contains invalid entries: ${entryProblems.join('; ')}`);
   }
 
-  // `category` is optional, but a non-string one would never match a category
-  // filter, so it is rejected here rather than silently ignored at lookup time.
+  // A non-string category could never match a filter, so it is rejected rather than ignored
   if (provider.category !== undefined) {
     if (typeof provider.category !== 'string' || provider.category.trim() === '') {
       throw new Error(`Provider "${provider.name}" has an invalid category: expected a non-empty string`);
@@ -262,7 +278,10 @@ function validateProvider(provider, currentProviderCount) {
   }
 }
 
-/** Emits a reload failure, plus the deprecated 'error' alias only when someone listens for it. */
+/**
+ * Emits a reload failure, plus the deprecated 'error' alias only when someone listens for it.
+ * @param {ProviderEvents['reload:error']} payload
+ */
 const emitReloadError = (payload) => {
   events.emit('reload:error', payload);
 
@@ -273,8 +292,8 @@ const emitReloadError = (payload) => {
 };
 
 /**
- * Runs one provider's reload and records a single outcome for it. reload() may
- * return a promise, an array of promises (all must succeed) or nothing.
+ * Runs one provider's reload and records its outcome; reload() may return a promise, an array of promises, or nothing.
+ * @param {Provider} provider
  */
 const reloadProvider = async (provider) => {
   const metadata = providerMetadata.get(provider.name);
@@ -286,7 +305,7 @@ const reloadProvider = async (provider) => {
 
   try {
     // Inside the try, so a synchronous throw is this provider's failure alone
-    const reloadOutcome = await provider.reload();
+    const reloadOutcome = await provider.reload?.();
 
     if (Array.isArray(reloadOutcome)) {
       const taskResults = await Promise.allSettled(reloadOutcome);
@@ -312,14 +331,46 @@ const reloadProvider = async (provider) => {
   events.emit('reload:success', { provider: provider.name, timestamp: Date.now() });
 };
 
-const self = {
+/**
+ * True when a parsed address is one of the provider's exact addresses or falls in one of its ranges.
+ * @param {Provider} provider
+ * @param {ipaddr.IPv4 | ipaddr.IPv6} parsedIp - In matching form (see toMatchingForm)
+ * @param {string} canonicalIp - parsedIp.toString()
+ * @returns {boolean}
+ */
+const providerMatches = (provider, parsedIp, canonicalIp) => {
+  const ipAddressVersion = parsedIp.kind();
+  const testPool = ipAddressVersion === IP_VERSION_V4 ? provider.ipv4 : provider.ipv6;
+  if (!testPool) {
+    return false;
+  }
+
+  const isExactMatch = testPool.addresses.some((address) => canonicalAddress(address) === canonicalIp);
+
+  // CIDR ranges, parsed once and cached
+  const isRangeMatch =
+    !isExactMatch &&
+    testPool.ranges.some((testRange) => {
+      let parsedRange = parsedAddresses.get(testRange);
+      if (parsedRange === undefined) {
+        parsedRange = ipaddr.parseCIDR(testRange);
+        parsedAddresses.set(testRange, parsedRange);
+      }
+      return parsedRange[0].kind() === ipAddressVersion && parsedIp.match(parsedRange);
+    });
+
+  return isExactMatch || isRangeMatch;
+};
+
+const trustedProviders = {
+  /** @type {Provider[]} */
   providers: [],
 
   /**
    * Adds a new provider to the trusted network list.
    * Providers must have a unique name and will be checked in order during IP lookups.
    *
-   * @param {Provider} provider - The provider configuration object
+   * @param {ProviderInput} provider - The provider configuration object
    * @returns {void}
    *
    * @example
@@ -336,20 +387,21 @@ const self = {
    * });
    */
   addProvider: (provider) => {
-    if (provider && provider.name && !self.hasProvider(provider.name)) {
+    if (provider && provider.name && !trustedProviders.hasProvider(provider.name)) {
       // Validate provider before adding
-      validateProvider(provider, self.providers.length);
+      validateProvider(provider, trustedProviders.providers.length);
 
       logger.debug(`➕ Add provider: ${provider.name}`);
 
       // Absent pools and lists become empty arrays so lookups can rely on them
-      for (const family of [IP_VERSION_V4, IP_VERSION_V6]) {
-        provider[family] = provider[family] ?? {};
-        provider[family].addresses = provider[family].addresses ?? [];
-        provider[family].ranges = provider[family].ranges ?? [];
+      for (const family of IP_FAMILIES) {
+        const pool = provider[family] ?? {};
+        pool.addresses = pool.addresses ?? [];
+        pool.ranges = pool.ranges ?? [];
+        provider[family] = pool;
       }
 
-      self.providers.push(provider);
+      trustedProviders.providers.push(/** @type {Provider} */ (provider));
 
       // Initialize provider metadata
       providerMetadata.set(provider.name, {
@@ -374,10 +426,10 @@ const self = {
    * trustedProviders.deleteProvider('My CDN');
    */
   deleteProvider: (providerName) => {
-    if (self.hasProvider(providerName)) {
-      const providerIndex = self.providers.findIndex((testProvider) => testProvider.name === providerName);
+    if (trustedProviders.hasProvider(providerName)) {
+      const providerIndex = trustedProviders.providers.findIndex((testProvider) => testProvider.name === providerName);
       if (providerIndex >= 0) {
-        self.providers.splice(providerIndex, 1);
+        trustedProviders.providers.splice(providerIndex, 1);
         providerMetadata.delete(providerName);
 
         // Clear caches to prevent stale results
@@ -396,7 +448,7 @@ const self = {
    * console.log(`Loaded ${providers.length} providers`);
    */
   getAllProviders: () => {
-    return [...self.providers];
+    return [...trustedProviders.providers];
   },
 
   /**
@@ -415,7 +467,7 @@ const self = {
       return false;
     }
 
-    return self.providers.some((testProvider) => testProvider.name === providerName);
+    return trustedProviders.providers.some((testProvider) => testProvider.name === providerName);
   },
 
   /**
@@ -434,7 +486,7 @@ const self = {
       return [];
     }
 
-    return self.providers.filter((testProvider) => testProvider.category === category);
+    return trustedProviders.providers.filter((testProvider) => testProvider.category === category);
   },
 
   /**
@@ -454,12 +506,14 @@ const self = {
    * console.error(`No longer trusting: ${removed.join(', ')}`);
    */
   deleteProvidersByCategory: (category) => {
-    const removedNames = self.getProvidersByCategory(category).map((matchedProvider) => matchedProvider.name);
+    const removedNames = trustedProviders
+      .getProvidersByCategory(category)
+      .map((matchedProvider) => matchedProvider.name);
 
     // deleteProvider clears the parsed-address and result caches, so no stale
     // "trusted" verdict can survive the removal.
     for (const providerName of removedNames) {
-      self.deleteProvider(providerName);
+      trustedProviders.deleteProvider(providerName);
     }
 
     return removedNames;
@@ -475,8 +529,9 @@ const self = {
    * - 'error': Deprecated alias of 'reload:error', emitted only while an 'error' listener is registered
    * - 'stale': Emitted when a provider becomes stale. Payload: { provider: string, lastUpdated: number, staleDuration: number, timestamp: number }
    *
-   * @param {string} event - The event name to listen for
-   * @param {Function} listener - The callback function to invoke when the event is emitted
+   * @template {keyof ProviderEvents} EventName
+   * @param {EventName} event - The event name to listen for
+   * @param {(payload: ProviderEvents[EventName]) => void} listener - Called with the event's payload
    * @returns {EventEmitter} The event emitter (for chaining)
    *
    * @example
@@ -500,8 +555,9 @@ const self = {
    * Registers a one-time event listener for provider lifecycle events.
    * The listener will be invoked once and then automatically removed.
    *
-   * @param {string} event - The event name to listen for
-   * @param {Function} listener - The callback function to invoke when the event is emitted
+   * @template {keyof ProviderEvents} EventName
+   * @param {EventName} event - The event name to listen for
+   * @param {(payload: ProviderEvents[EventName]) => void} listener - Called once with the event's payload
    * @returns {EventEmitter} The event emitter (for chaining)
    *
    * @example
@@ -516,8 +572,9 @@ const self = {
   /**
    * Removes an event listener.
    *
-   * @param {string} event - The event name
-   * @param {Function} listener - The callback function to remove
+   * @template {keyof ProviderEvents} EventName
+   * @param {EventName} event - The event name
+   * @param {(payload: ProviderEvents[EventName]) => void} listener - The listener to remove
    * @returns {EventEmitter} The event emitter (for chaining)
    *
    * @example
@@ -537,7 +594,7 @@ const self = {
    * Returns the current status of a provider including its state, last update time, and any errors.
    *
    * @param {string} providerName - The name of the provider to check
-   * @returns {{ state: string, lastUpdated: number|null, lastError: Error|null }|null} Provider status object, or null if provider doesn't exist
+   * @returns {ProviderStatus | null} Provider status object, or null if provider doesn't exist
    *
    * @example
    * const status = trustedProviders.getProviderStatus('Googlebot');
@@ -550,7 +607,7 @@ const self = {
    * }
    */
   getProviderStatus: (providerName) => {
-    if (!self.hasProvider(providerName)) {
+    if (!trustedProviders.hasProvider(providerName)) {
       return null;
     }
 
@@ -672,7 +729,7 @@ const self = {
         });
 
         logger.debug(
-          `⚠️  Provider ${providerName} marked as stale (${Math.floor(timeSinceUpdate / (60 * 60 * 1000))}h since update)`
+          `⚠️  Provider ${providerName} marked as stale (${Math.floor(timeSinceUpdate / MS_PER_HOUR)}h since update)`
         );
       }
     }
@@ -713,8 +770,7 @@ const self = {
    * Loads all built-in providers (Googlebot, Stripe, Cloudflare, etc.).
    * This is typically called once during application initialization.
    *
-   * @param {Object} [options] - Load options
-   * @param {string[]} [options.excludeCategories] - Categories to leave unregistered, e.g. ['ai-crawler']
+   * @param {{ excludeCategories?: string[] }} [options] - Categories to leave unregistered, e.g. ['ai-crawler']
    * @returns {void}
    *
    * @example
@@ -734,13 +790,13 @@ const self = {
     const excludedCategories = new Set(excludeCategories.filter((category) => !!category));
 
     for (const defaultProvider of defaultProviders) {
-      if (excludedCategories.has(defaultProvider.category)) {
+      if (defaultProvider.category !== undefined && excludedCategories.has(defaultProvider.category)) {
         logger.debug(`⏭️  Skip provider (category "${defaultProvider.category}"): ${defaultProvider.name}`);
         continue;
       }
 
-      if (!self.hasProvider(defaultProvider.name)) {
-        self.addProvider(defaultProvider);
+      if (!trustedProviders.hasProvider(defaultProvider.name)) {
+        trustedProviders.addProvider(defaultProvider);
       }
     }
   },
@@ -779,7 +835,7 @@ const self = {
   reloadAll: async () => {
     const reloadRequests = [];
 
-    for (const provider of self.providers) {
+    for (const provider of trustedProviders.providers) {
       if (typeof provider.reload === 'function') {
         logger.debug(`🔃 Reload: ${provider.name}`);
         reloadRequests.push(reloadProvider(provider));
@@ -805,7 +861,7 @@ const self = {
    * Results are cached with a configurable TTL to improve performance for repeated lookups.
    * The cache is automatically cleared when providers are reloaded.
    *
-   * @param {string} ipAddress - The IP address to check (IPv4 or IPv6)
+   * @param {unknown} ipAddress - The IP address to check (IPv4 or IPv6); anything else is a miss
    * @returns {string|null} The name of the trusted provider, or null if not found
    *
    * @example
@@ -825,8 +881,10 @@ const self = {
    * });
    */
   getTrustedProvider: (ipAddress) => {
+    /** @type {string | null} */
     let trustedSource = null;
 
+    /** @type {ipaddr.IPv4 | ipaddr.IPv6 | null} */
     let parsedIp = null;
     if (typeof ipAddress !== 'string') {
       logger.error(`Failed to parse IP: expected a string, got ${describeInput(ipAddress)}`);
@@ -835,12 +893,12 @@ const self = {
         parsedIp = toMatchingForm(ipaddr.parse(ipAddress));
       } catch (error) {
         // parsedIp stays null, so the miss is cached below like any other
-        logger.error(`Failed to parse IP: ${describeInput(ipAddress)}: ${error.message}`);
+        logger.error(`Failed to parse IP: ${describeInput(ipAddress)}: ${errorMessage(error)}`);
       }
     }
 
     // Equivalent spellings of one address share a cache entry
-    const cacheKey = parsedIp ? parsedIp.toString() : ipAddress;
+    const cacheKey = parsedIp ? parsedIp.toString() : String(ipAddress);
 
     // One read: a separate has()/get() pair can straddle the expiry instant
     const cachedSource = typeof ipAddress === 'string' ? resultCache.get(cacheKey) : undefined;
@@ -848,42 +906,13 @@ const self = {
     if (cachedSource !== undefined) {
       trustedSource = cachedSource;
     } else if (parsedIp) {
-      const ipAddressVersion = parsedIp.kind(); // 'ipv4' or 'ipv6'
       const canonicalIp = parsedIp.toString();
 
       // Linear search in registration order; first match wins
-      const providerCount = self.providers.length;
-      let providerIndex = 0;
-      while (providerIndex < providerCount) {
-        const provider = self.providers[providerIndex];
-        const testPool = ipAddressVersion === IP_VERSION_V4 ? provider.ipv4 : provider.ipv6;
-
+      for (const provider of trustedProviders.providers) {
         try {
-          if (testPool) {
-            // Exact addresses, compared in canonical form
-            const addressCount = testPool.addresses.length;
-            for (let addressIndex = 0; addressIndex < addressCount; ++addressIndex) {
-              if (canonicalAddress(testPool.addresses[addressIndex]) === canonicalIp) {
-                trustedSource = provider.name;
-                break;
-              }
-            }
-
-            // CIDR ranges, parsed once and cached
-            const rangeCount = trustedSource ? 0 : testPool.ranges.length;
-            for (let rangeIndex = 0; rangeIndex < rangeCount; ++rangeIndex) {
-              const testRange = testPool.ranges[rangeIndex];
-
-              if (!parsedAddresses.has(testRange)) {
-                parsedAddresses.set(testRange, ipaddr.parseCIDR(testRange));
-              }
-
-              const parsedRange = parsedAddresses.get(testRange);
-              if (parsedRange[0].kind() === ipAddressVersion && parsedIp.match(parsedRange)) {
-                trustedSource = provider.name;
-                break;
-              }
-            }
+          if (providerMatches(provider, parsedIp, canonicalIp)) {
+            trustedSource = provider.name;
           }
         } catch (error) {
           logger.error(`ERROR: Failed to find trusted source of ${describeInput(ipAddress)} in ${provider.name}`);
@@ -892,8 +921,6 @@ const self = {
 
         if (trustedSource) {
           break;
-        } else {
-          ++providerIndex;
         }
       }
     }
@@ -910,7 +937,7 @@ const self = {
    * Checks if an IP address belongs to any trusted provider.
    * This is a convenience wrapper around getTrustedProvider().
    *
-   * @param {string} ipAddress - The IP address to check (IPv4 or IPv6)
+   * @param {unknown} ipAddress - The IP address to check (IPv4 or IPv6)
    * @returns {boolean} True if the IP belongs to a trusted provider, false otherwise
    *
    * @example
@@ -919,7 +946,7 @@ const self = {
    * }
    */
   isTrusted: (ipAddress) => {
-    return typeof self.getTrustedProvider(ipAddress) === 'string';
+    return typeof trustedProviders.getTrustedProvider(ipAddress) === 'string';
   },
 
   /**
@@ -935,26 +962,21 @@ const self = {
    * await trustedProviders.runTests();
    */
   runTests: async () => {
-    const tests = [
-      { ip: '192.42.116.182', provider: null },
-      { ip: '123.123.123.123', provider: null },
-    ];
+    /** @type {{ ip: string, provider: string | null }[]} */
+    const tests = UNTRUSTED_TEST_ADDRESSES.map((ip) => ({ ip, provider: null }));
 
-    let failedProviderIndex = 0;
-    for (const testProvider of self.getAllProviders()) {
+    let untestedCount = 0;
+    for (const testProvider of trustedProviders.getAllProviders()) {
       if (!Array.isArray(testProvider.testAddresses)) {
-        if (failedProviderIndex === 0) {
+        if (untestedCount === 0) {
           logger.info();
         }
 
         logger.info(`🔷 No tests for ${testProvider.name}`);
-        ++failedProviderIndex;
+        ++untestedCount;
       } else {
         for (const testAddress of testProvider.testAddresses) {
-          tests.push({
-            ip: testAddress,
-            provider: testProvider.name,
-          });
+          tests.push({ ip: testAddress, provider: testProvider.name });
         }
       }
     }
@@ -962,9 +984,9 @@ const self = {
     logger.info();
 
     for (const test of tests) {
-      const testProviderName = test.provider ?? '_wild_';
-      const provider = self.getTrustedProvider(test.ip);
-      const foundProviderName = provider ?? '_wild_';
+      const testProviderName = test.provider ?? UNTRUSTED_LABEL;
+      const provider = trustedProviders.getTrustedProvider(test.ip);
+      const foundProviderName = provider ?? UNTRUSTED_LABEL;
 
       if (provider !== test.provider) {
         logger.info(`❌${test.ip} => ${foundProviderName} (should be ${testProviderName})`);
@@ -985,4 +1007,7 @@ export { PROVIDER_STATE_READY, PROVIDER_STATE_LOADING, PROVIDER_STATE_ERROR, PRO
 // Export provider category constants for consumers
 export { PROVIDER_CATEGORIES, PROVIDER_CATEGORY_AI_CRAWLER };
 
-export default self;
+export { trustedProviders };
+
+// The default export predates the named one and is kept for compatibility (CLAUDE.md, exceptions)
+export default trustedProviders;

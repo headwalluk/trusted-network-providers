@@ -1,8 +1,5 @@
-/**
- * fake-provider.js
- */
-
-export default {
+/** @type {import('../types.js').Provider} */
+export const fakeProvider = {
   name: 'Fake Provider',
   testAddresses: ['1.2.3.4'],
   ipv4: {

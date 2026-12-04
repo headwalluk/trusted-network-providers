@@ -5,8 +5,8 @@
  * and error handling scenarios.
  */
 
-import { jest, describe, it, test, expect, beforeEach } from '@jest/globals';
-import googlebot from '../src/providers/googlebot.js';
+import { jest, describe, test, expect, beforeEach } from '@jest/globals';
+import { googlebotProvider as googlebot } from '../src/providers/googlebot.js';
 
 // Store original fetch
 const originalFetch = global.fetch;

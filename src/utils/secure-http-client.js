@@ -1,84 +1,84 @@
 /**
- * secure-http-client.js
- *
- * Centralized HTTP client with security best practices:
- * - Strict HTTPS certificate validation (native fetch default)
- * - Request timeouts
- * - Retry logic for transient failures
- * - SHA-256 checksum verification
- * - Error handling
- *
- * Note: Native Node.js fetch (v18+) performs strict certificate validation
- * by default (rejectUnauthorized: true, modern TLS versions). No additional
- * HTTPS agent configuration is needed.
+ * HTTPS-only fetch with an overall deadline, bounded retries, a response size cap and optional
+ * checksum or structure verification. Native fetch validates certificates strictly by default.
  */
 
 import crypto from 'node:crypto';
-import { HttpError } from '../errors.js';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { HttpError, errorCode, errorMessage } from '../errors.js';
 
 /**
- * Configuration for secure HTTP requests
+ * @typedef {object} FetchOptions
+ * @property {number} timeoutMs - Deadline for one attempt, body included
+ * @property {number} retries - Attempts after the first, for transient failures
+ * @property {number} retryDelayMs - Base delay between attempts; attempt N waits N times this
+ * @property {number} maxResponseBytes - Largest response body accepted
+ * @property {string} [expectedChecksum] - SHA-256 the raw body must match
+ * @property {(body: unknown) => boolean} [verifyStructure] - Returns false to reject a parsed JSON body
  */
-const DEFAULT_CONFIG = {
-  timeout: 30000, // 30 seconds
+
+const BYTES_PER_MIB = 1024 * 1024;
+
+/** @type {Readonly<FetchOptions>} */
+const DEFAULT_FETCH_OPTIONS = Object.freeze({
+  timeoutMs: 30_000,
   retries: 2,
-  retryDelay: 1000, // 1 second between retries
-  maxResponseBytes: 5 * 1024 * 1024, // 5 MiB; the largest feed is well under 1 MiB
-};
+  retryDelayMs: 1_000,
+  maxResponseBytes: 5 * BYTES_PER_MIB,
+});
+
+// Client errors that will not change on retry
+const PERMANENT_HTTP_STATUSES = new Set([401, 403, 404]);
+
+const CERTIFICATE_ERROR_CODES = new Set(['CERT_HAS_EXPIRED', 'CERT_UNTRUSTED', 'DEPTH_ZERO_SELF_SIGNED_CERT']);
+
+const HTTPS_PREFIX = 'https://';
 
 /**
- * Calculate SHA-256 hash of data
- * @param {string|Buffer} data - Data to hash
- * @returns {string} - Hex-encoded SHA-256 hash
+ * Returns the hex SHA-256 of a string or buffer.
+ * @param {string | Buffer} data
+ * @returns {string}
  */
 function calculateSHA256(data) {
   return crypto.createHash('sha256').update(data).digest('hex');
 }
 
 /**
- * Verify checksum of response data
- * @param {string} data - Raw response data
- * @param {string} expectedChecksum - Expected SHA-256 hash
- * @param {string} url - URL for error messages
- * @throws {Error} - If checksum doesn't match
+ * Throws unless the data's SHA-256 matches the expected checksum.
+ * @param {string} data
+ * @param {string} expectedChecksum
+ * @param {string} url - For the error message
  */
 function verifyChecksum(data, expectedChecksum, url) {
   const actualChecksum = calculateSHA256(data);
   if (actualChecksum !== expectedChecksum) {
-    throw new Error(
-      `Checksum verification failed for ${url}. ` + `Expected: ${expectedChecksum}, Got: ${actualChecksum}`
-    );
+    throw new Error(`Checksum verification failed for ${url}. Expected: ${expectedChecksum}, Got: ${actualChecksum}`);
   }
 }
 
 /** Raised when a redirect leaves HTTPS; never retried. */
 class InsecureRedirectError extends Error {
+  /**
+   * @param {string} url
+   * @param {string} finalUrl
+   */
   constructor(url, finalUrl) {
     super(`Insecure redirect rejected: ${url} redirected to ${finalUrl}. Only HTTPS URLs are allowed.`);
     this.name = 'InsecureRedirectError';
   }
 }
 
-const CERTIFICATE_ERROR_CODES = new Set(['CERT_HAS_EXPIRED', 'CERT_UNTRUSTED', 'DEPTH_ZERO_SELF_SIGNED_CERT']);
-
 /**
- * Sleep utility for retry delays
- * @param {number} ms - Milliseconds to sleep
- * @returns {Promise<void>}
- */
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-/**
- * Rejects with an AbortError once the signal aborts, otherwise settles as the promise does.
- * @param {Promise<*>} promise - The work to bound
- * @param {AbortSignal} signal - The request's abort signal
- * @returns {Promise<*>}
+ * Settles as the promise does, or rejects with an AbortError once the signal aborts.
+ * @template Result
+ * @param {Promise<Result>} promise
+ * @param {AbortSignal} signal
+ * @returns {Promise<Result>}
  */
 function withAbort(promise, signal) {
   let removeListener = () => {};
-  const aborted = new Promise((resolve, reject) => {
+  /** @type {Promise<never>} */
+  const aborted = new Promise((unusedResolve, reject) => {
     const rejectWithAbort = () => {
       const abortError = new Error('The operation was aborted');
       abortError.name = 'AbortError';
@@ -97,10 +97,10 @@ function withAbort(promise, signal) {
 
 /**
  * Reads a response body as UTF-8 text, rejecting once it exceeds maxBytes.
- * @param {Response} response - The fetch response
- * @param {number} maxBytes - Maximum body size in bytes
- * @param {string} url - URL for error messages
- * @returns {Promise<string>} - The body text
+ * @param {Response} response
+ * @param {number} maxBytes
+ * @param {string} url - For the error message
+ * @returns {Promise<string>}
  */
 async function readBodyText(response, maxBytes, url) {
   const tooLarge = () => new Error(`Response from ${url} exceeds ${maxBytes} bytes`);
@@ -113,6 +113,7 @@ async function readBodyText(response, maxBytes, url) {
   let text;
   if (typeof response.body?.getReader === 'function') {
     const reader = response.body.getReader();
+    /** @type {Uint8Array[]} */
     const chunks = [];
     let receivedBytes = 0;
     let isDone = false;
@@ -141,27 +142,27 @@ async function readBodyText(response, maxBytes, url) {
 
 /**
  * Makes one request and processes its body, all within a single timeout.
- * @param {string} url - The URL to fetch
- * @param {object} config - Merged configuration
- * @param {object} fetchOptions - Options to pass to fetch
- * @param {Function} processText - Callback receiving the body text, returns the final value
- * @returns {Promise<*>} - The processed value
+ * @template Result
+ * @param {string} url
+ * @param {FetchOptions} options
+ * @param {RequestInit} fetchInit
+ * @param {(text: string) => Result | Promise<Result>} processText
+ * @returns {Promise<Result>}
  */
-async function fetchOnce(url, config, fetchOptions, processText) {
+async function fetchOnce(url, options, fetchInit, processText) {
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), config.timeout);
+  const timeoutId = setTimeout(() => controller.abort(), options.timeoutMs);
 
   try {
-    const response = await withAbort(fetch(url, { ...fetchOptions, signal: controller.signal }), controller.signal);
+    const response = await withAbort(fetch(url, { ...fetchInit, signal: controller.signal }), controller.signal);
 
     // fetch follows redirects, so check where the body actually came from
-    if (typeof response.url === 'string' && response.url !== '' && !response.url.startsWith('https://')) {
+    if (typeof response.url === 'string' && response.url !== '' && !response.url.startsWith(HTTPS_PREFIX)) {
       await response.body?.cancel?.();
       throw new InsecureRedirectError(url, response.url);
     }
 
-    // Check HTTP status — non-retryable client errors
-    if (response.status === 404 || response.status === 403 || response.status === 401) {
+    if (PERMANENT_HTTP_STATUSES.has(response.status)) {
       await response.body?.cancel?.();
       throw new HttpError(response.status, url);
     }
@@ -171,7 +172,7 @@ async function fetchOnce(url, config, fetchOptions, processText) {
       throw new HttpError(response.status, url, response.statusText);
     }
 
-    const text = await withAbort(readBodyText(response, config.maxResponseBytes, url), controller.signal);
+    const text = await withAbort(readBodyText(response, options.maxResponseBytes, url), controller.signal);
     return await processText(text);
   } finally {
     clearTimeout(timeoutId);
@@ -179,90 +180,81 @@ async function fetchOnce(url, config, fetchOptions, processText) {
 }
 
 /**
- * Internal helper that handles HTTPS enforcement, retry loop, error classification,
- * and backoff for all fetch functions.
- *
- * @param {string} url - The URL to fetch from (must be HTTPS)
- * @param {object} config - Merged configuration (DEFAULT_CONFIG + caller overrides)
- * @param {object} fetchOptions - The { method, headers } object for fetch
- * @param {Function} processText - Callback receiving the body text, returns the final value
- * @returns {Promise<*>} - The processed response value
- * @throws {Error|HttpError} - On failure
+ * True for a failure that a retry cannot fix.
+ * @param {unknown} error
+ * @returns {boolean}
  */
-async function fetchWithRetry(url, config, fetchOptions, processText) {
-  // Security check: Only allow HTTPS
-  if (!url.startsWith('https://')) {
+const isPermanentFailure = (error) =>
+  (error instanceof HttpError && PERMANENT_HTTP_STATUSES.has(error.statusCode)) ||
+  error instanceof InsecureRedirectError ||
+  CERTIFICATE_ERROR_CODES.has(/** @type {string} */ (errorCode(error)));
+
+/**
+ * Enforces HTTPS, then fetches with retries and linear backoff; rethrows the last failure.
+ * @template Result
+ * @param {string} url
+ * @param {FetchOptions} options
+ * @param {RequestInit} fetchInit
+ * @param {(text: string) => Result | Promise<Result>} processText
+ * @returns {Promise<Result>}
+ */
+async function fetchWithRetry(url, options, fetchInit, processText) {
+  if (!url.startsWith(HTTPS_PREFIX)) {
     throw new Error(`Insecure URL rejected: ${url}. Only HTTPS URLs are allowed.`);
   }
 
+  /** @type {Result | undefined} */
   let result;
+  /** @type {unknown} */
   let lastError = null;
   let isFinished = false;
-  let isPermanentFailure = false;
+  let isPermanent = false;
 
-  for (let attempt = 0; attempt <= config.retries && !isFinished; attempt++) {
+  for (let attempt = 0; attempt <= options.retries && !isFinished; attempt++) {
     try {
-      result = await fetchOnce(url, config, fetchOptions, processText);
+      result = await fetchOnce(url, options, fetchInit, processText);
       lastError = null;
       isFinished = true;
     } catch (error) {
       lastError = error;
+      isPermanent = isPermanentFailure(error);
 
-      // Native fetch wraps transport errors, so the certificate code may be on the cause
-      const errorCode = error.code ?? error.cause?.code;
-
-      if (error instanceof HttpError && [401, 403, 404].includes(error.statusCode)) {
-        // Permanent HTTP client errors are not retried
-        isPermanentFailure = true;
-      } else if (error instanceof InsecureRedirectError) {
-        isPermanentFailure = true;
-      } else if (CERTIFICATE_ERROR_CODES.has(errorCode)) {
-        lastError = new Error(`SSL certificate validation failed for ${url}: ${error.message}`, { cause: error });
-        isPermanentFailure = true;
-      } else {
-        if (error.name === 'AbortError') {
-          lastError = new Error(`Request timeout for ${url} after ${config.timeout}ms`, { cause: error });
-        }
-
-        // Linear backoff: 1s, 2s, 3s...
-        if (attempt < config.retries) {
-          await sleep(config.retryDelay * (attempt + 1));
-        }
+      if (CERTIFICATE_ERROR_CODES.has(/** @type {string} */ (errorCode(error)))) {
+        lastError = new Error(`SSL certificate validation failed for ${url}: ${errorMessage(error)}`, { cause: error });
+      } else if (error instanceof Error && error.name === 'AbortError') {
+        lastError = new Error(`Request timeout for ${url} after ${options.timeoutMs}ms`, { cause: error });
       }
-      isFinished = isPermanentFailure;
+
+      if (!isPermanent && attempt < options.retries) {
+        await sleep(options.retryDelayMs * (attempt + 1));
+      }
+      isFinished = isPermanent;
     }
   }
 
-  if (isPermanentFailure) {
+  if (isPermanent) {
     throw lastError;
   }
 
   if (lastError) {
-    throw new Error(`Failed to fetch ${url} after ${config.retries + 1} attempts: ${lastError.message}`, {
+    throw new Error(`Failed to fetch ${url} after ${options.retries + 1} attempts: ${errorMessage(lastError)}`, {
       cause: lastError,
     });
   }
 
-  return result;
+  return /** @type {Result} */ (result);
 }
 
 /**
- * Fetch JSON data from a URL with security best practices
- *
- * @param {string} url - The URL to fetch from (must be HTTPS)
- * @param {object} options - Optional configuration overrides
- * @param {number} options.timeout - Deadline in milliseconds for the whole request, body included
- * @param {number} options.retries - Number of retry attempts
- * @param {number} options.maxResponseBytes - Largest response body accepted
- * @param {string} options.expectedChecksum - Optional SHA-256 checksum to verify
- * @param {Function} options.verifyStructure - Callback to verify JSON structure instead of checksum
- * @returns {Promise<object>} - The parsed JSON response
- * @throws {Error} - If the request fails, URL is not HTTPS, or checksum doesn't match
+ * Fetches and parses JSON over HTTPS, verifying a checksum or structure when given.
+ * @param {string} url - Must be HTTPS
+ * @param {Partial<FetchOptions>} [overrides]
+ * @returns {Promise<unknown>}
  */
-async function fetchJSON(url, options = {}) {
-  const config = { ...DEFAULT_CONFIG, ...options };
+async function fetchJSON(url, overrides = {}) {
+  const options = { ...DEFAULT_FETCH_OPTIONS, ...overrides };
 
-  return fetchWithRetry(url, config, { method: 'GET', headers: { Accept: 'application/json' } }, (text) => {
+  return fetchWithRetry(url, options, { method: 'GET', headers: { Accept: 'application/json' } }, (text) => {
     if (!text) {
       throw new Error('Empty response body received');
     }
@@ -271,18 +263,15 @@ async function fetchJSON(url, options = {}) {
     try {
       body = JSON.parse(text);
     } catch (parseError) {
-      throw new Error(`Failed to parse JSON from ${url}: ${parseError.message}`, { cause: parseError });
+      throw new Error(`Failed to parse JSON from ${url}: ${errorMessage(parseError)}`, { cause: parseError });
     }
 
-    if (config.expectedChecksum) {
-      verifyChecksum(text, config.expectedChecksum, url);
+    if (options.expectedChecksum) {
+      verifyChecksum(text, options.expectedChecksum, url);
     }
 
-    if (config.verifyStructure && typeof config.verifyStructure === 'function') {
-      const isValid = config.verifyStructure(body);
-      if (!isValid) {
-        throw new Error(`Structure verification failed for ${url}`);
-      }
+    if (typeof options.verifyStructure === 'function' && !options.verifyStructure(body)) {
+      throw new Error(`Structure verification failed for ${url}`);
     }
 
     return body;
@@ -290,17 +279,15 @@ async function fetchJSON(url, options = {}) {
 }
 
 /**
- * Fetch text data from a URL with security best practices
- *
- * @param {string} url - The URL to fetch from (must be HTTPS)
- * @param {object} options - Optional configuration overrides
- * @returns {Promise<string>} - The response text
- * @throws {Error} - If the request fails or URL is not HTTPS
+ * Fetches a text body over HTTPS.
+ * @param {string} url - Must be HTTPS
+ * @param {Partial<FetchOptions>} [overrides]
+ * @returns {Promise<string>}
  */
-async function fetchText(url, options = {}) {
-  const config = { ...DEFAULT_CONFIG, ...options };
+async function fetchText(url, overrides = {}) {
+  const options = { ...DEFAULT_FETCH_OPTIONS, ...overrides };
 
-  return fetchWithRetry(url, config, { method: 'GET', headers: { Accept: 'text/plain' } }, (text) => text);
+  return fetchWithRetry(url, options, { method: 'GET', headers: { Accept: 'text/plain' } }, (text) => text);
 }
 
-export { fetchJSON, fetchText, calculateSHA256, verifyChecksum, DEFAULT_CONFIG, HttpError };
+export { fetchJSON, fetchText, calculateSHA256, verifyChecksum, DEFAULT_FETCH_OPTIONS, HttpError };

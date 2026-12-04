@@ -5,18 +5,18 @@
  * These providers are defined with hardcoded ranges and addresses.
  */
 
-import ahrefsbot from '../src/providers/ahrefsbot.js';
-import brevo from '../src/providers/brevo.js';
-import cloudflare from '../src/providers/cloudflare.js';
-import ezoic from '../src/providers/ezoic.js';
-import mailgun from '../src/providers/mailgun.js';
-import opayo from '../src/providers/opayo.js';
-import outlook from '../src/providers/outlook.js';
-import paypal from '../src/providers/paypal.js';
-import privateIPs from '../src/providers/private.js';
-import semrush from '../src/providers/semrush.js';
-import shipHero from '../src/providers/ship-hero.js';
-import labrika from '../src/providers/labrika.js';
+import { ahrefsbotProvider as ahrefsbot } from '../src/providers/ahrefsbot.js';
+import { brevoProvider as brevo } from '../src/providers/brevo.js';
+import { cloudflareProvider as cloudflare } from '../src/providers/cloudflare.js';
+import { ezoicProvider as ezoic } from '../src/providers/ezoic.js';
+import { mailgunProvider as mailgun } from '../src/providers/mailgun.js';
+import { opayoProvider as opayo } from '../src/providers/opayo.js';
+import { outlookProvider as outlook } from '../src/providers/outlook.js';
+import { paypalProvider as paypal } from '../src/providers/paypal.js';
+import { privateProvider as privateIPs } from '../src/providers/private.js';
+import { semrushProvider as semrush } from '../src/providers/semrush.js';
+import { shipHeroProvider as shipHero } from '../src/providers/ship-hero.js';
+import { labrikaProvider as labrika } from '../src/providers/labrika.js';
 import ipaddr from 'ipaddr.js';
 
 /**
@@ -26,22 +26,15 @@ function isTestAddressInRanges(testAddr, provider) {
   const parsedTest = ipaddr.parse(testAddr);
   const kind = parsedTest.kind();
 
-  // Check addresses
   const addresses = kind === 'ipv4' ? provider.ipv4.addresses : provider.ipv6.addresses;
-  if (addresses.includes(testAddr)) {
-    return true;
-  }
-
-  // Check ranges
   const ranges = kind === 'ipv4' ? provider.ipv4.ranges : provider.ipv6.ranges;
-  for (const range of ranges) {
-    const [addr, prefixLen] = ipaddr.parseCIDR(range);
-    if (parsedTest.match(addr, prefixLen)) {
-      return true;
-    }
-  }
-
-  return false;
+  return (
+    addresses.includes(testAddr) ||
+    ranges.some((range) => {
+      const [addr, prefixLen] = ipaddr.parseCIDR(range);
+      return parsedTest.match(addr, prefixLen);
+    })
+  );
 }
 
 describe('Static Providers', () => {

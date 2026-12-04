@@ -210,8 +210,6 @@ v2.0.0 includes significant performance optimizations:
    - Cold lookup time: ~30ms for 15 providers
    - Warm lookup time: ~0.16ms (192x speedup)
 
-See `dev-notes/05-milestone-5-performance.md` for detailed profiling.
-
 ---
 
 ## Dependency Changes

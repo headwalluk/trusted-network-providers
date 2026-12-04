@@ -3,12 +3,12 @@
  *
  * Tests the provider's reload functions (bundled asset + web), error handling,
  * and that it recognises the google-proxy IPs that motivated the provider
- * (see dev-notes/08-milestone-8-google-user-fetchers.md).
+ * (see docs/providers.md#google-crawler-feeds).
  */
 
 import { jest, describe, test, expect, beforeEach } from '@jest/globals';
 import trustedProviders from '../src/index.js';
-import googleUserFetchers from '../src/providers/google-user-fetchers.js';
+import { googleUserFetchersProvider as googleUserFetchers } from '../src/providers/google-user-fetchers.js';
 
 // Store original fetch
 const originalFetch = global.fetch;
@@ -122,7 +122,7 @@ describe('Google User-Triggered Fetchers Provider', () => {
   describe('runtime lookup via main library', () => {
     beforeEach(() => {
       // Isolate the provider under test
-      trustedProviders.getAllProviders().forEach((p) => trustedProviders.deleteProvider(p.name));
+      trustedProviders.getAllProviders().forEach((provider) => trustedProviders.deleteProvider(provider.name));
     });
 
     test('should identify the google-proxy test addresses', async () => {

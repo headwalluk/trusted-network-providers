@@ -1,8 +1,5 @@
-/**
- * paypal.js
- */
-
-export default {
+/** @type {import('../types.js').Provider} */
+export const paypalProvider = {
   name: 'PayPal',
   ipv4: {
     addresses: [],

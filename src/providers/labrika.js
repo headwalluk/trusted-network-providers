@@ -1,10 +1,7 @@
-/**
- * labrika.js
- *
- * REF: https://labrika.com/help/docs/why-does-your-protection-from-bots-prevent-the-labrika-crawler-from-scanning-the-site
- */
+/** Labrika SEO crawler. Source: https://labrika.com/help/docs/why-does-your-protection-from-bots-prevent-the-labrika-crawler-from-scanning-the-site */
 
-export default {
+/** @type {import('../types.js').Provider} */
+export const labrikaProvider = {
   name: 'Labrika',
   testAddresses: ['178.32.114.61', '162.55.244.68'],
   ipv4: {

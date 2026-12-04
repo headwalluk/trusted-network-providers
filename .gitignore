@@ -163,8 +163,10 @@ Desktop.ini
 .yarn/install-state.gz
 .pnp.*
 
-# Local development notes (not tracked)
+# Working notes and code-analysis reports stay out of a github.com repo.
 dev-notes/
+dev-notes.migrated-*/
+code-analysis/
 
-# Local code review reports
-/code-review/
+# Type declarations, generated at publish time (npm run build:types)
+types/

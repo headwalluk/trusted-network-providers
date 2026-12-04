@@ -1,10 +1,7 @@
-/**
- * quad9.js
- *
- * Quad9 public DNS resolvers, including the unfiltered (.10) and ECS (.11) variants.
- */
+/** Quad9 public DNS resolvers, including the unfiltered (.10) and ECS (.11) variants. */
 
-export default {
+/** @type {import('../types.js').Provider} */
+export const quad9Provider = {
   name: 'Quad9',
   testAddresses: ['9.9.9.9', '149.112.112.112', '9.9.9.10', '2620:fe::fe', '2620:fe::9'],
   ipv4: {

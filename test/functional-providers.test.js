@@ -6,17 +6,17 @@
  */
 
 import trustedProviders from '../src/index.js';
-import ahrefsbot from '../src/providers/ahrefsbot.js';
-import brevo from '../src/providers/brevo.js';
-import cloudflare from '../src/providers/cloudflare.js';
-import ezoic from '../src/providers/ezoic.js';
-import labrika from '../src/providers/labrika.js';
-import opayo from '../src/providers/opayo.js';
-import outlook from '../src/providers/outlook.js';
-import paypal from '../src/providers/paypal.js';
-import privateIPs from '../src/providers/private.js';
-import semrush from '../src/providers/semrush.js';
-import shipHero from '../src/providers/ship-hero.js';
+import { ahrefsbotProvider as ahrefsbot } from '../src/providers/ahrefsbot.js';
+import { brevoProvider as brevo } from '../src/providers/brevo.js';
+import { cloudflareProvider as cloudflare } from '../src/providers/cloudflare.js';
+import { ezoicProvider as ezoic } from '../src/providers/ezoic.js';
+import { labrikaProvider as labrika } from '../src/providers/labrika.js';
+import { opayoProvider as opayo } from '../src/providers/opayo.js';
+import { outlookProvider as outlook } from '../src/providers/outlook.js';
+import { paypalProvider as paypal } from '../src/providers/paypal.js';
+import { privateProvider as privateIPs } from '../src/providers/private.js';
+import { semrushProvider as semrush } from '../src/providers/semrush.js';
+import { shipHeroProvider as shipHero } from '../src/providers/ship-hero.js';
 
 describe('Functional Provider Tests', () => {
   beforeEach(() => {
@@ -337,9 +337,9 @@ describe('Functional Provider Tests', () => {
       const allProviders = trustedProviders.getAllProviders();
 
       expect(allProviders.length).toBe(3);
-      expect(allProviders.map((p) => p.name)).toContain('Cloudflare');
-      expect(allProviders.map((p) => p.name)).toContain('PayPal');
-      expect(allProviders.map((p) => p.name)).toContain('Private');
+      expect(allProviders.map((provider) => provider.name)).toContain('Cloudflare');
+      expect(allProviders.map((provider) => provider.name)).toContain('PayPal');
+      expect(allProviders.map((provider) => provider.name)).toContain('Private');
     });
 
     test('hasProvider should correctly report provider existence', () => {

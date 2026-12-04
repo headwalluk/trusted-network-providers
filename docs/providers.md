@@ -72,7 +72,28 @@ Filter by the category rather than by name. A crawler added to this section in a
 later release joins the category with it, where a hand-maintained list of four
 names would silently keep trusting the fifth. Excluding them does not mark the
 networks as bad — it withdraws a privilege, leaving them to be judged on their
-own behaviour. See the README's _Provider Categories_ section.
+own behaviour. See [api.md](api.md#provider-categories).
+
+### Google crawler feeds
+
+Google publishes its crawler ranges as separate feeds that do not overlap, so each needs its own
+provider:
+
+- **Googlebot** (`common-crawlers.json`, the successor to the retired `googlebot.json`): the
+  common crawlers
+- **Google Special Crawlers** (`special-crawlers.json`): products that crawl by agreement with
+  the site: AdsBot-Google and AdsBot-Google-Mobile (Google Ads landing-page checks),
+  Mediapartners-Google (AdSense), APIs-Google and Google-Safety
+- **Google User-Triggered Fetchers** (`user-triggered-fetchers-google.json`): requests an end
+  user caused rather than a crawl schedule: the Gmail image proxy (`GoogleImageProxy`), Chrome's
+  privacy-preserving prefetch proxy, Feedfetcher, Read Aloud, Site Verifier. They egress from
+  `google-proxy-*.google.com` (notably `66.249.80.0/20`) and Google's edge ranges
+
+The user-triggered fetchers provider exists because those proxy addresses were reaching
+downstream blocklists: Chrome's prefetch probes to `/.well-known/traffic-advice` tripped fail2ban,
+and the resulting block on the Gmail image proxy broke images in newsletters. The traffic is
+legitimate, and blocking it silently breaks a real user's action; the same reasoning admits
+ChatGPT-User above.
 
 ### Removed Providers
 
@@ -147,46 +168,47 @@ changelog.
 
 ## Adding a Custom Provider
 
-Create a file in `src/providers/` following this template:
+Create a file in `src/providers/` exporting the provider by name. A static provider is just data:
 
 ```javascript
-/**
- * my-provider.js
- */
+/** My Provider's mail servers. Source: https://example.com/ips */
 
-const self = {
+/** @type {import('../types.js').Provider} */
+export const myProvider = {
   name: 'My Provider',
-  testAddresses: ['1.2.3.4'],
-
-  reload: async () => {
-    // Clear existing data
-    self.ipv4.addresses.length = 0;
-    self.ipv4.ranges.length = 0;
-    self.ipv6.addresses.length = 0;
-    self.ipv6.ranges.length = 0;
-
-    // Populate with new data
-    self.ipv4.ranges.push('1.2.3.0/24');
-  },
-
-  ipv4: {
-    addresses: [],
-    ranges: [],
-  },
-
-  ipv6: {
-    addresses: [],
-    ranges: [],
-  },
+  testAddresses: ['192.0.2.1'],
+  ipv4: { addresses: [], ranges: ['192.0.2.0/24'] },
+  ipv6: { addresses: [], ranges: [] },
 };
+```
 
-export default self;
+A provider with a `reload()` builds a complete snapshot and installs it with
+`replaceProviderData()`, which validates it first and leaves the previous data in place on any
+failure (see [development.md](development.md#reload-integrity)). Use the existing loaders where
+the feed format fits: `loadBundledPrefixes()` / `fetchPrefixes()` in `src/utils/prefix-feed.js`,
+`loadStripeAddresses()`, or `analyseSpf()`.
+
+```javascript
+import { fetchJSON } from '../utils/secure-http-client.js';
+import { replaceProviderData, snapshotFromAddressList } from '../utils/provider-data.js';
+
+/** @type {import('../types.js').Provider} */
+export const myProvider = {
+  name: 'My Provider',
+  testAddresses: ['192.0.2.1'],
+  reload: async () => {
+    const addresses = await fetchJSON('https://example.com/ips.json');
+    replaceProviderData(myProvider, snapshotFromAddressList(addresses));
+  },
+  ipv4: { addresses: [], ranges: [] },
+  ipv6: { addresses: [], ranges: [] },
+};
 ```
 
 Then register it in `src/index.js`:
 
 ```javascript
-import myProvider from './providers/my-provider.js';
+import { myProvider } from './providers/my-provider.js';
 
 // Add to the defaultProviders array
 const defaultProviders = [
@@ -198,7 +220,7 @@ const defaultProviders = [
 Or register it at runtime without modifying library code:
 
 ```javascript
-import trustedProviders from '@headwall/trusted-network-providers';
+import { trustedProviders } from '@headwall/trusted-network-providers';
 
 trustedProviders.addProvider({
   name: 'My Provider',
@@ -218,8 +240,8 @@ trustedProviders.addProvider({
 
 - Include at least one `testAddresses` entry for verification
 - Set `category` if the provider belongs to a group consumers act on as a set (see `src/categories.js`); leave it unset otherwise
-- Implement `reload()` if data is dynamic
-- Clear existing data before repopulating in `reload()`
-- Use `secure-http-client.js` for any HTTPS requests
-- Use `spf-analyser.js` for DNS/SPF-based providers
+- Implement `reload()` if data is dynamic, installing data only through `replaceProviderData()`
+- Use `secure-http-client.js` for any HTTPS requests, and `analyseSpf()` for DNS/SPF data
+- Bundled assets need an entry in `src/assets/checksums.json` and in `scripts/update-assets.sh`
 - Log errors with descriptive messages and re-throw
+- Add a row to the table above

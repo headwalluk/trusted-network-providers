@@ -22,8 +22,7 @@ jest.unstable_mockModule('node:dns/promises', () => ({
 }));
 
 // Import the module under test AFTER setting up the mock
-const { default: spfAnalyser } = await import('../src/spf-analyser.js');
-import logger from '../src/utils/logger.js';
+const { analyseSpf: spfAnalyser } = await import('../src/spf-analyser.js');
 
 describe('spfAnalyser', () => {
   let mockProvider;

@@ -7,7 +7,7 @@
 
 import { jest } from '@jest/globals';
 import trustedProviders from '../src/index.js';
-import fakeProvider from '../src/providers/fake-provider.js';
+import { fakeProvider } from '../src/providers/fake-provider.js';
 
 describe('Built-in Providers', () => {
   beforeAll(async () => {
@@ -93,7 +93,7 @@ describe('Fake Provider', () => {
     trustedProviders.addProvider(fakeProvider);
 
     const providers = trustedProviders.getAllProviders();
-    const fakeProviderCount = providers.filter((p) => p.name === fakeProvider.name).length;
+    const fakeProviderCount = providers.filter((provider) => provider.name === fakeProvider.name).length;
 
     expect(fakeProviderCount).toBe(1);
   });
@@ -233,7 +233,7 @@ describe('Provider Management', () => {
 
     const allProviders = trustedProviders.getAllProviders();
     expect(allProviders.length).toBe(2);
-    expect(allProviders.some((p) => p.name === 'Provider 1')).toBe(true);
-    expect(allProviders.some((p) => p.name === 'Provider 2')).toBe(true);
+    expect(allProviders.some((provider) => provider.name === 'Provider 1')).toBe(true);
+    expect(allProviders.some((provider) => provider.name === 'Provider 2')).toBe(true);
   });
 });

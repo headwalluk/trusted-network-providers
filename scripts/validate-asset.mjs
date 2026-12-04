@@ -49,7 +49,10 @@ const readSnapshot = (filePath) => {
 
 /** Counts every address and range in a snapshot. */
 const countEntries = (snapshot) =>
-  ['ipv4', 'ipv6'].reduce((total, family) => total + snapshot[family].addresses.length + snapshot[family].ranges.length, 0);
+  ['ipv4', 'ipv6'].reduce(
+    (total, family) => total + snapshot[family].addresses.length + snapshot[family].ranges.length,
+    0
+  );
 
 const problems = [];
 
@@ -75,7 +78,9 @@ try {
     const liveCount = countEntries(readSnapshot(livePath));
     const growthLimit = Math.ceil(liveCount * MAX_GROWTH_FACTOR) + GROWTH_ALLOWANCE;
     if (entryCount > growthLimit) {
-      problems.push(`${entryCount} entries against ${liveCount} live (limit ${growthLimit}); review the upstream change`);
+      problems.push(
+        `${entryCount} entries against ${liveCount} live (limit ${growthLimit}); review the upstream change`
+      );
     }
   }
 } catch (error) {

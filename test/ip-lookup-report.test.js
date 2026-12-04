@@ -16,7 +16,7 @@ describe('IP Lookup Report', () => {
 
   afterAll(() => {
     const providers = trustedProviders.getAllProviders();
-    providers.forEach((p) => trustedProviders.deleteProvider(p.name));
+    providers.forEach((provider) => trustedProviders.deleteProvider(provider.name));
   });
 
   test('all provider test addresses should resolve correctly', () => {

@@ -53,16 +53,16 @@ describe('Performance: IP Lookup with 20+ Providers', () => {
 
     // Cold cache: First pass (all cache misses)
     const coldStart = performance.now();
-    for (let i = 0; i < testIPs.length; i++) {
-      trustedProviders.getTrustedProvider(testIPs[i]);
+    for (let index = 0; index < testIPs.length; index++) {
+      trustedProviders.getTrustedProvider(testIPs[index]);
     }
     const coldEnd = performance.now();
     const coldDuration = coldEnd - coldStart;
 
     // Warm cache: Immediate second pass (all cache hits)
     const warmStart = performance.now();
-    for (let i = 0; i < testIPs.length; i++) {
-      trustedProviders.getTrustedProvider(testIPs[i]);
+    for (let index = 0; index < testIPs.length; index++) {
+      trustedProviders.getTrustedProvider(testIPs[index]);
     }
     const warmEnd = performance.now();
     const warmDuration = warmEnd - warmStart;
@@ -101,7 +101,7 @@ describe('Performance: IP Lookup with 20+ Providers', () => {
 
     // Subsequent lookups (cache hits)
     const repeatedStart = performance.now();
-    for (let i = 0; i < iterations; i++) {
+    for (let index = 0; index < iterations; index++) {
       trustedProviders.getTrustedProvider(sampleIP);
     }
     const repeatedEnd = performance.now();
@@ -136,16 +136,16 @@ describe('Performance: IP Lookup with 20+ Providers', () => {
 
     // Cold cache
     const coldStart = performance.now();
-    for (let i = 0; i < mixedIPs.length; i++) {
-      trustedProviders.getTrustedProvider(mixedIPs[i]);
+    for (let index = 0; index < mixedIPs.length; index++) {
+      trustedProviders.getTrustedProvider(mixedIPs[index]);
     }
     const coldEnd = performance.now();
     const coldDuration = coldEnd - coldStart;
 
     // Warm cache
     const warmStart = performance.now();
-    for (let i = 0; i < mixedIPs.length; i++) {
-      trustedProviders.getTrustedProvider(mixedIPs[i]);
+    for (let index = 0; index < mixedIPs.length; index++) {
+      trustedProviders.getTrustedProvider(mixedIPs[index]);
     }
     const warmEnd = performance.now();
     const warmDuration = warmEnd - warmStart;

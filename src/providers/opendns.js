@@ -1,10 +1,7 @@
-/**
- * opendns.js
- *
- * Cisco OpenDNS / Umbrella public DNS resolvers, including FamilyShield.
- */
+/** Cisco OpenDNS / Umbrella public DNS resolvers, including FamilyShield. */
 
-export default {
+/** @type {import('../types.js').Provider} */
+export const openDnsProvider = {
   name: 'OpenDNS',
   testAddresses: ['208.67.222.222', '208.67.220.220', '208.67.222.123', '2620:119:35::35', '2620:0:ccc::2'],
   ipv4: {

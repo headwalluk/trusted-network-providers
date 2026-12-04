@@ -4,10 +4,10 @@
 
 import { describe, test, expect, beforeEach, afterEach } from '@jest/globals';
 import trustedProviders from '../src/index.js';
-import cloudflareDns from '../src/providers/cloudflare-dns.js';
-import openDns from '../src/providers/opendns.js';
-import googleServices from '../src/providers/google-services.js';
-import quad9 from '../src/providers/quad9.js';
+import { cloudflareDnsProvider as cloudflareDns } from '../src/providers/cloudflare-dns.js';
+import { openDnsProvider as openDns } from '../src/providers/opendns.js';
+import { googleServicesProvider as googleServices } from '../src/providers/google-services.js';
+import { quad9Provider as quad9 } from '../src/providers/quad9.js';
 
 const clearRegistry = () => {
   for (const registeredProvider of trustedProviders.getAllProviders()) {

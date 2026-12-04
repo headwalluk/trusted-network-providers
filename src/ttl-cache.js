@@ -1,14 +1,12 @@
 /**
- * Simple TTL (Time-To-Live) cache implementation with LRU eviction.
- * Stores key-value pairs with automatic expiration and a maximum size limit.
- * When the cache is full, the least recently accessed item is evicted.
- * Expired entries are removed lazily on access.
+ * A size-bounded cache whose entries expire after a fixed TTL; evicts the least recently used
+ * entry when full and removes expired entries lazily on access.
+ * @template Key, Value
  */
 export class TTLCache {
   /**
-   * Create a new TTL cache
-   * @param {number} maxSize - Maximum number of items to store
-   * @param {number} ttlMs - Time-to-live in milliseconds for each entry
+   * @param {number} maxSize - Maximum number of entries; a positive integer
+   * @param {number} ttlMs - Lifetime of each entry in milliseconds; a positive integer
    */
   constructor(maxSize, ttlMs) {
     if (!Number.isInteger(maxSize) || maxSize <= 0) {
@@ -21,97 +19,77 @@ export class TTLCache {
 
     this.maxSize = maxSize;
     this.ttlMs = ttlMs;
-    this.cache = new Map(); // Map maintains insertion order
+    /** @type {Map<Key, { value: Value, expiresAt: number }>} Insertion order doubles as recency order */
+    this.cache = new Map();
   }
 
   /**
-   * Get a value from the cache
-   * @param {string} key - The cache key
-   * @returns {*} The cached value, or undefined if not found or expired
+   * Returns the live entry for a key, deleting it if it has expired.
+   * @param {Key} key
+   * @returns {{ value: Value, expiresAt: number } | undefined}
+   */
+  liveEntry(key) {
+    let entry = this.cache.get(key);
+    if (entry !== undefined && Date.now() > entry.expiresAt) {
+      this.cache.delete(key);
+      entry = undefined;
+    }
+    return entry;
+  }
+
+  /**
+   * Returns a live value and marks it recently used, or undefined if absent or expired.
+   * @param {Key} key
+   * @returns {Value | undefined}
    */
   get(key) {
-    if (!this.cache.has(key)) {
-      return undefined;
-    }
-
-    const entry = this.cache.get(key);
-
-    // Check if expired
-    if (Date.now() > entry.expiresAt) {
+    const entry = this.liveEntry(key);
+    if (entry !== undefined) {
       this.cache.delete(key);
-      return undefined;
+      this.cache.set(key, entry);
     }
-
-    // Move to end (mark as recently used)
-    this.cache.delete(key);
-    this.cache.set(key, entry);
-
-    return entry.value;
+    return entry?.value;
   }
 
   /**
-   * Set a value in the cache with TTL
-   * @param {string} key - The cache key
-   * @param {*} value - The value to cache
+   * Stores a value with a fresh TTL as the most recently used, evicting the oldest entry when over size.
+   * @param {Key} key
+   * @param {Value} value
    */
   set(key, value) {
-    const expiresAt = Date.now() + this.ttlMs;
+    this.cache.delete(key);
+    this.cache.set(key, { value, expiresAt: Date.now() + this.ttlMs });
 
-    // If key exists, delete it first (we'll re-add it at the end)
-    if (this.cache.has(key)) {
-      this.cache.delete(key);
-    }
-
-    // Add the new entry
-    this.cache.set(key, { value, expiresAt });
-
-    // If we've exceeded max size, remove the oldest entry
     if (this.cache.size > this.maxSize) {
-      const firstKey = this.cache.keys().next().value;
-      this.cache.delete(firstKey);
+      const oldest = this.cache.keys().next();
+      if (!oldest.done) {
+        this.cache.delete(oldest.value);
+      }
     }
   }
 
   /**
-   * Check if a key exists in the cache (and is not expired)
-   * @param {string} key - The cache key
-   * @returns {boolean} True if the key exists and is not expired
+   * True when the key holds a live (unexpired) entry.
+   * @param {Key} key
+   * @returns {boolean}
    */
   has(key) {
-    if (!this.cache.has(key)) {
-      return false;
-    }
-
-    const entry = this.cache.get(key);
-
-    // Check if expired
-    if (Date.now() > entry.expiresAt) {
-      this.cache.delete(key);
-      return false;
-    }
-
-    return true;
+    return this.liveEntry(key) !== undefined;
   }
 
-  /**
-   * Clear all entries from the cache
-   */
+  /** Removes every entry. */
   clear() {
     this.cache.clear();
   }
 
-  /**
-   * Get the current number of items in the cache (including expired entries)
-   * @returns {number} The number of cached items
-   */
+  /** The number of entries held, expired ones included. */
   get size() {
     return this.cache.size;
   }
 
   /**
-   * Remove expired entries from the cache.
-   * This is called automatically on get/has, but can be called manually for cleanup.
-   * @returns {number} The number of expired entries removed
+   * Removes expired entries and returns how many were removed.
+   * @returns {number}
    */
   prune() {
     const now = Date.now();

@@ -1,8 +1,5 @@
-/**
- * google-services.js
- */
-
-export default {
+/** @type {import('../types.js').Provider} */
+export const googleServicesProvider = {
   name: 'Google Services',
   ipv4: {
     addresses: ['8.8.8.8', '8.8.4.4'],

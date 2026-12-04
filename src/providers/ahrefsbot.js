@@ -1,8 +1,5 @@
-/**
- * ahrefsbot.js
- */
-
-export default {
+/** @type {import('../types.js').Provider} */
+export const ahrefsbotProvider = {
   name: 'AhrefsBot',
   testAddresses: ['54.36.148.225'],
   ipv4: {

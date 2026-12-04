@@ -215,10 +215,7 @@ describe('Lifecycle Events', () => {
 
   describe('Event listener management', () => {
     test('should support on() for registering listeners', () => {
-      let called = false;
-      const listener = () => {
-        called = true;
-      };
+      const listener = () => {};
 
       const result = trustedProviders.on('reload:start', listener);
       listeners.push({ event: 'reload:start', listener });
@@ -271,7 +268,7 @@ describe('Lifecycle Events', () => {
       // Remove the listener
       trustedProviders.off('reload:success', listener);
       // Remove from tracking too
-      const index = listeners.findIndex((l) => l.event === 'reload:success' && l.listener === listener);
+      const index = listeners.findIndex((entry) => entry.event === 'reload:success' && entry.listener === listener);
       if (index >= 0) {
         listeners.splice(index, 1);
       }
@@ -359,7 +356,7 @@ describe('Lifecycle Events', () => {
 
       // Access the internal metadata map to simulate an old lastUpdated timestamp
       const providers = trustedProviders.getAllProviders();
-      const provider = providers.find((p) => p.name === 'Test Provider');
+      const provider = providers.find((provider) => provider.name === 'Test Provider');
       expect(provider).toBeDefined();
 
       // Simulate a provider that was updated 25 hours ago

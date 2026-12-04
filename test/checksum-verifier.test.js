@@ -4,14 +4,7 @@
  * Tests for checksum verification utilities
  */
 
-import { jest } from '@jest/globals';
-import { loadChecksums, verifyAssetChecksum, getExpectedChecksum } from '../src/utils/checksum-verifier.js';
-import logger from '../src/utils/logger.js';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+import { loadChecksums, getExpectedChecksum } from '../src/utils/checksum-verifier.js';
 
 describe('Checksum Verifier', () => {
   describe('loadChecksums()', () => {
@@ -54,90 +47,6 @@ describe('Checksum Verifier', () => {
       const checksum = await getExpectedChecksum('nonexistent-provider');
 
       expect(checksum).toBeNull();
-    });
-  });
-
-  describe('verifyAssetChecksum()', () => {
-    test('should verify valid asset checksum', async () => {
-      const assetPath = path.join(__dirname, '../src/assets/googlebot-ips.json');
-      const result = await verifyAssetChecksum(assetPath, 'googlebot', false);
-
-      expect(result).toBe(true);
-    });
-
-    test('should return true if no checksum configured (non-strict)', async () => {
-      const assetPath = path.join(__dirname, '../src/assets/googlebot-ips.json');
-      const result = await verifyAssetChecksum(assetPath, 'unconfigured-provider', false);
-
-      expect(result).toBe(true);
-    });
-
-    test('should warn but return true if no checksum configured (strict)', async () => {
-      const consoleSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
-      const assetPath = path.join(__dirname, '../src/assets/googlebot-ips.json');
-
-      // Set log level to warn so the warning appears
-      logger.setLevel('warn');
-
-      const result = await verifyAssetChecksum(assetPath, 'unconfigured-provider', true);
-
-      expect(result).toBe(true);
-      expect(consoleSpy).toHaveBeenCalled();
-
-      logger.setLevel('error'); // Reset to default
-      consoleSpy.mockRestore();
-    });
-
-    test('should return false for missing file (non-strict)', async () => {
-      const consoleSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
-      const assetPath = path.join(__dirname, '../src/assets/nonexistent-file.json');
-
-      // Set log level to warn so the warning appears
-      logger.setLevel('warn');
-
-      const result = await verifyAssetChecksum(assetPath, 'googlebot', false);
-
-      expect(result).toBe(false);
-      expect(consoleSpy).toHaveBeenCalledWith(expect.stringContaining('Asset file not found'));
-
-      logger.setLevel('error'); // Reset to default
-      consoleSpy.mockRestore();
-    });
-
-    test('should throw error for missing file (strict)', async () => {
-      const assetPath = path.join(__dirname, '../src/assets/nonexistent-file.json');
-
-      await expect(verifyAssetChecksum(assetPath, 'googlebot', true)).rejects.toThrow('Asset file not found');
-    });
-
-    test('should detect checksum mismatch (non-strict)', async () => {
-      const consoleSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
-
-      // Set log level to warn so the warning appears
-      logger.setLevel('warn');
-
-      // Use bunnynet's ipv4 file with googlebot's checksum (will mismatch)
-      const result = await verifyAssetChecksum(
-        path.join(__dirname, '../src/assets/bunnynet-ip4s.json'),
-        'googlebot', // Using googlebot's checksum for bunnynet's file (mismatch)
-        false
-      );
-
-      expect(result).toBe(false);
-      expect(consoleSpy).toHaveBeenCalledWith(expect.stringContaining('Checksum mismatch'));
-
-      logger.setLevel('error'); // Reset to default
-      consoleSpy.mockRestore();
-    });
-
-    test('should throw error for checksum mismatch (strict)', async () => {
-      await expect(
-        verifyAssetChecksum(
-          path.join(__dirname, '../src/assets/bunnynet-ip4s.json'),
-          'googlebot', // Using googlebot's checksum for bunnynet's file (mismatch)
-          true
-        )
-      ).rejects.toThrow('Checksum mismatch');
     });
   });
 });

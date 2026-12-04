@@ -10,7 +10,7 @@ import { jest, describe, test, expect, beforeEach, afterEach } from '@jest/globa
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import trustedProviders from '../src/index.js';
-import googlebot from '../src/providers/googlebot.js';
+import { googlebotProvider as googlebot } from '../src/providers/googlebot.js';
 import { fetchJSON, fetchText } from '../src/utils/secure-http-client.js';
 import { readVerifiedAsset } from '../src/utils/checksum-verifier.js';
 import {
@@ -174,7 +174,7 @@ describe('Reload integrity', () => {
         )
       );
 
-      await expect(fetchJSON('https://example.invalid/data', { timeout: 20, retries: 0 })).rejects.toThrow(
+      await expect(fetchJSON('https://example.invalid/data', { timeoutMs: 20, retries: 0 })).rejects.toThrow(
         /Request timeout .* after 20ms/
       );
     });
@@ -186,7 +186,7 @@ describe('Reload integrity', () => {
         return createJsonResponse({}, { text: () => new Promise((resolve) => setTimeout(() => resolve('{}'), 200)) });
       });
 
-      await expect(fetchJSON('https://example.invalid/data', { timeout: 20, retries: 0 })).rejects.toThrow();
+      await expect(fetchJSON('https://example.invalid/data', { timeoutMs: 20, retries: 0 })).rejects.toThrow();
       expect(requestSignal.aborted).toBe(true);
     });
 
@@ -215,7 +215,7 @@ describe('Reload integrity', () => {
     test('a redirect to plain HTTP is rejected without retrying', async () => {
       global.fetch = jest.fn().mockResolvedValue(createJsonResponse({}, { url: 'http://example.invalid/data' }));
 
-      await expect(fetchJSON('https://example.invalid/data', { retries: 2, retryDelay: 1 })).rejects.toThrow(
+      await expect(fetchJSON('https://example.invalid/data', { retries: 2, retryDelayMs: 1 })).rejects.toThrow(
         /Insecure redirect rejected/
       );
       expect(global.fetch).toHaveBeenCalledTimes(1);
@@ -226,7 +226,7 @@ describe('Reload integrity', () => {
       fetchError.cause = Object.assign(new Error('certificate has expired'), { code: 'CERT_HAS_EXPIRED' });
       global.fetch = jest.fn().mockRejectedValue(fetchError);
 
-      await expect(fetchJSON('https://example.invalid/data', { retries: 2, retryDelay: 1 })).rejects.toThrow(
+      await expect(fetchJSON('https://example.invalid/data', { retries: 2, retryDelayMs: 1 })).rejects.toThrow(
         /SSL certificate validation failed/
       );
       expect(global.fetch).toHaveBeenCalledTimes(1);

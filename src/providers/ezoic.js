@@ -1,8 +1,5 @@
-/**
- * ezoic.js
- */
-
-export default {
+/** @type {import('../types.js').Provider} */
+export const ezoicProvider = {
   name: 'Ezoic',
   testAddresses: ['3.225.202.138', '18.157.105.182'],
   ipv4: {

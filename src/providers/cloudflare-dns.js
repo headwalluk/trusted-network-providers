@@ -1,11 +1,7 @@
-/**
- * cloudflare-dns.js
- *
- * Cloudflare public DNS resolvers (1.1.1.1 and the 1.1.1.2/.3 filtered variants).
- * Must be registered before the Cloudflare CDN provider: its IPv6 range sits inside 2606:4700::/32.
- */
+/** Cloudflare public DNS resolvers; registered before the Cloudflare CDN provider, whose 2606:4700::/32 contains them. */
 
-export default {
+/** @type {import('../types.js').Provider} */
+export const cloudflareDnsProvider = {
   name: 'Cloudflare DNS',
   testAddresses: ['1.1.1.1', '1.0.0.1', '1.1.1.3', '2606:4700:4700::1111', '2606:4700:4700::1001'],
   ipv4: {

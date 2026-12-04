@@ -15,7 +15,7 @@ import {
   fetchText,
   calculateSHA256,
   verifyChecksum,
-  DEFAULT_CONFIG,
+  DEFAULT_FETCH_OPTIONS,
   HttpError,
 } from '../src/utils/secure-http-client.js';
 
@@ -88,7 +88,7 @@ describe('fetchJSON', () => {
   it('should handle 404 errors without retry', async () => {
     global.fetch.mockResolvedValue(createMockResponse('Not Found', 404, 'Not Found'));
 
-    const error = await fetchJSON('https://example.com/missing.json').catch((e) => e);
+    const error = await fetchJSON('https://example.com/missing.json').catch((caughtError) => caughtError);
     expect(error).toBeInstanceOf(HttpError);
     expect(error.statusCode).toBe(404);
     expect(error.message).toMatch(/HTTP 404 error/);
@@ -98,7 +98,7 @@ describe('fetchJSON', () => {
   it('should handle 403 errors without retry', async () => {
     global.fetch.mockResolvedValue(createMockResponse('Forbidden', 403, 'Forbidden'));
 
-    const error = await fetchJSON('https://example.com/forbidden.json').catch((e) => e);
+    const error = await fetchJSON('https://example.com/forbidden.json').catch((caughtError) => caughtError);
     expect(error).toBeInstanceOf(HttpError);
     expect(error.statusCode).toBe(403);
     expect(error.message).toMatch(/HTTP 403 error/);
@@ -108,7 +108,7 @@ describe('fetchJSON', () => {
   it('should handle 401 errors without retry', async () => {
     global.fetch.mockResolvedValue(createMockResponse('Unauthorized', 401, 'Unauthorized'));
 
-    const error = await fetchJSON('https://example.com/auth.json').catch((e) => e);
+    const error = await fetchJSON('https://example.com/auth.json').catch((caughtError) => caughtError);
     expect(error).toBeInstanceOf(HttpError);
     expect(error.statusCode).toBe(401);
     expect(error.message).toMatch(/HTTP 401 error/);
@@ -198,7 +198,7 @@ describe('fetchJSON', () => {
 
     await expect(
       fetchJSON('https://example.com/slow.json', {
-        timeout: 100,
+        timeoutMs: 100,
         retries: 0,
       })
     ).rejects.toThrow(/Request timeout.*after 100ms/);
@@ -216,7 +216,7 @@ describe('fetchJSON', () => {
     const startTime = Date.now();
     const result = await fetchJSON('https://example.com/timeout.json', {
       retries: 2,
-      retryDelay: 100,
+      retryDelayMs: 100,
     });
     const duration = Date.now() - startTime;
 
@@ -233,7 +233,7 @@ describe('fetchJSON', () => {
     await expect(
       fetchJSON('https://example.com/fail.json', {
         retries: 1,
-        retryDelay: 10,
+        retryDelayMs: 10,
       })
     ).rejects.toThrow(/Failed to fetch.*after 2 attempts/);
 
@@ -321,19 +321,19 @@ describe('fetchText', () => {
 
     global.fetch.mockRejectedValueOnce(abortError).mockResolvedValueOnce(createMockResponse('success'));
 
-    const result = await fetchText('https://example.com/slow.txt', { retryDelay: 10 });
+    const result = await fetchText('https://example.com/slow.txt', { retryDelayMs: 10 });
 
     expect(result).toBe('success');
     expect(global.fetch).toHaveBeenCalledTimes(2);
   });
 });
 
-describe('DEFAULT_CONFIG', () => {
+describe('DEFAULT_FETCH_OPTIONS', () => {
   it('should export default configuration', () => {
-    expect(DEFAULT_CONFIG).toEqual({
-      timeout: 30000,
+    expect(DEFAULT_FETCH_OPTIONS).toEqual({
+      timeoutMs: 30_000,
       retries: 2,
-      retryDelay: 1000,
+      retryDelayMs: 1000,
       maxResponseBytes: 5 * 1024 * 1024,
     });
   });

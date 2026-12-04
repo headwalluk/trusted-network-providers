@@ -28,9 +28,9 @@ describe('Input Validation', () => {
   describe('Provider Count Limit', () => {
     test('should reject adding provider when max providers limit is reached', () => {
       // Add providers up to the limit (100)
-      for (let i = 0; i < 100; i++) {
+      for (let index = 0; index < 100; index++) {
         const provider = {
-          name: `Provider ${i}`,
+          name: `Provider ${index}`,
           ipv4: {
             addresses: ['192.0.2.1'],
             ranges: [],
@@ -86,7 +86,10 @@ describe('Input Validation', () => {
 
   describe('IPs Per Provider Limit', () => {
     test('should reject provider exceeding max IPs limit (addresses only)', () => {
-      const addresses = Array.from({ length: 10001 }, (_, i) => `192.0.${Math.floor(i / 256)}.${i % 256}`);
+      const addresses = Array.from(
+        { length: 10001 },
+        (unusedValue, index) => `192.0.${Math.floor(index / 256)}.${index % 256}`
+      );
 
       const provider = {
         name: 'Too Many IPs',
@@ -108,7 +111,7 @@ describe('Input Validation', () => {
     test('should reject provider exceeding max IPs limit (ranges only)', () => {
       const ranges = Array.from(
         { length: 10001 },
-        (_, i) => `10.${Math.floor(i / 65536)}.${Math.floor((i % 65536) / 256)}.0/24`
+        (unusedValue, index) => `10.${Math.floor(index / 65536)}.${Math.floor((index % 65536) / 256)}.0/24`
       );
 
       const provider = {
@@ -129,10 +132,16 @@ describe('Input Validation', () => {
     });
 
     test('should reject provider exceeding max IPs limit (combined addresses and ranges)', () => {
-      const ipv4Addresses = Array.from({ length: 5000 }, (_, i) => `192.0.${Math.floor(i / 256)}.${i % 256}`);
-      const ipv4Ranges = Array.from({ length: 3000 }, (_, i) => `10.${Math.floor(i / 256)}.${i % 256}.0/24`);
-      const ipv6Addresses = Array.from({ length: 2000 }, (_, i) => `2001:db8::${i}`);
-      const ipv6Ranges = Array.from({ length: 2 }, (_, i) => `2001:db${i}::/32`);
+      const ipv4Addresses = Array.from(
+        { length: 5000 },
+        (unusedValue, index) => `192.0.${Math.floor(index / 256)}.${index % 256}`
+      );
+      const ipv4Ranges = Array.from(
+        { length: 3000 },
+        (unusedValue, index) => `10.${Math.floor(index / 256)}.${index % 256}.0/24`
+      );
+      const ipv6Addresses = Array.from({ length: 2000 }, (unusedValue, index) => `2001:db8::${index}`);
+      const ipv6Ranges = Array.from({ length: 2 }, (unusedValue, index) => `2001:db${index}::/32`);
 
       const provider = {
         name: 'Combined Too Many',
@@ -152,7 +161,10 @@ describe('Input Validation', () => {
     });
 
     test('should allow provider at exactly the max IPs limit', () => {
-      const addresses = Array.from({ length: 10000 }, (_, i) => `192.0.${Math.floor(i / 256)}.${i % 256}`);
+      const addresses = Array.from(
+        { length: 10000 },
+        (unusedValue, index) => `192.0.${Math.floor(index / 256)}.${index % 256}`
+      );
 
       const provider = {
         name: 'Exactly At Limit',

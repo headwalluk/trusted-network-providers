@@ -1,65 +1,118 @@
 #!/usr/bin/env node
 
 /**
- * CLI lookup tool for ad-hoc IP checks.
- *
- * Usage:
- *   node bin/lookup.js <ip> [ip...]
- *   trusted-lookup <ip> [ip...]      (after npm link)
- *
- * Exit codes:
- *   0 - all IPs are trusted
- *   1 - one or more IPs are untrusted
+ * trusted-lookup: reports which trusted provider, if any, each IP address belongs to (docs/cli.md).
  */
 
-import trustedProviders from '../src/index.js';
+import { readFile } from 'node:fs/promises';
+import { trustedProviders } from '../src/index.js';
 
-const RESET = '\x1b[0m';
-const GREEN = '\x1b[32m';
-const RED = '\x1b[31m';
-const DIM = '\x1b[2m';
+const EXIT_CODES = Object.freeze({
+  allTrusted: 0,
+  someUntrusted: 1,
+  usage: 2,
+});
 
-const ips = process.argv.slice(2);
+// 128 + SIGPIPE: the reader closed stdout early
+const EXIT_CODE_BROKEN_PIPE = 141;
 
-if (ips.length === 0) {
-  process.stdout.write(
-    '\nUsage: trusted-lookup <ip> [ip...]\n\n' +
-      '  Check whether IP addresses belong to a known trusted provider.\n\n' +
-      'Examples:\n' +
-      '  trusted-lookup 66.249.66.87\n' +
-      '  trusted-lookup 66.249.66.87 123.123.123.123\n\n'
-  );
-  process.exitCode = 1;
-} else {
+const PACKAGE_JSON_URL = new URL('../package.json', import.meta.url);
+const ADDRESS_COLUMN_WIDTH = 24;
+const MS_PER_SECOND = 1000;
+
+const ANSI = Object.freeze({ reset: '\x1b[0m', green: '\x1b[32m', red: '\x1b[31m' });
+
+const USAGE = `Usage: trusted-lookup [--help] [--version] <ip> [ip...]
+
+  Check whether IP addresses belong to a known trusted provider.
+
+Exit codes: 0 all trusted, 1 any untrusted, 2 usage error.
+
+Examples:
+  trusted-lookup 66.249.66.87
+  trusted-lookup 66.249.66.87 192.0.2.1
+`;
+
+/**
+ * Wraps text in an ANSI colour when stdout is a terminal.
+ * @param {string} text
+ * @param {string} colour
+ * @returns {string}
+ */
+const paint = (text, colour) => (process.stdout.isTTY ? `${colour}${text}${ANSI.reset}` : text);
+
+/**
+ * Returns the package version from package.json.
+ * @returns {Promise<string>}
+ */
+const readVersion = async () => JSON.parse(await readFile(PACKAGE_JSON_URL, 'utf8')).version;
+
+/**
+ * Looks up each address, writes one result line per address, and returns the exit code.
+ * @param {string[]} addresses
+ * @returns {Promise<number>}
+ */
+const lookUpAddresses = async (addresses) => {
   trustedProviders.setLogLevel('silent');
   trustedProviders.loadDefaultProviders();
 
-  const start = performance.now();
-  process.stdout.write('\nLoading providers... ');
-
+  const startedAt = performance.now();
+  process.stderr.write('Loading providers... ');
   await trustedProviders.reloadAll();
-
-  const elapsed = ((performance.now() - start) / 1000).toFixed(1);
-  const count = trustedProviders.getAllProviders().length;
-  process.stdout.write(`done (${count} providers, ${elapsed}s)\n\n`);
+  const elapsedSeconds = ((performance.now() - startedAt) / MS_PER_SECOND).toFixed(1);
+  process.stderr.write(`done (${trustedProviders.getAllProviders().length} providers, ${elapsedSeconds}s)\n`);
 
   let hasUntrusted = false;
-
-  for (const ip of ips) {
-    const provider = trustedProviders.getTrustedProvider(ip);
-    const padded = ip.padEnd(24);
-
+  for (const address of addresses) {
+    const provider = trustedProviders.getTrustedProvider(address);
+    const paddedAddress = address.padEnd(ADDRESS_COLUMN_WIDTH);
     if (provider) {
-      process.stdout.write(`  ${padded} ${GREEN}\u2705 ${provider}${RESET}\n`);
+      process.stdout.write(`${paddedAddress} ${paint(`✅ ${provider}`, ANSI.green)}\n`);
     } else {
-      process.stdout.write(`  ${padded} ${RED}\u274C not trusted${RESET}\n`);
+      process.stdout.write(`${paddedAddress} ${paint('❌ not trusted', ANSI.red)}\n`);
       hasUntrusted = true;
     }
   }
 
-  process.stdout.write('\n');
+  return hasUntrusted ? EXIT_CODES.someUntrusted : EXIT_CODES.allTrusted;
+};
 
-  if (hasUntrusted) {
-    process.exitCode = 1;
+/**
+ * Runs the CLI against its arguments and returns the exit code.
+ * @param {string[]} argumentList
+ * @returns {Promise<number>}
+ */
+const main = async (argumentList) => {
+  const unknownOptions = argumentList.filter(
+    (argument) => argument.startsWith('-') && argument !== '--help' && argument !== '--version'
+  );
+
+  let exitCode;
+  if (argumentList.includes('--help')) {
+    process.stdout.write(USAGE);
+    exitCode = EXIT_CODES.allTrusted;
+  } else if (argumentList.includes('--version')) {
+    process.stdout.write(`${await readVersion()}\n`);
+    exitCode = EXIT_CODES.allTrusted;
+  } else if (unknownOptions.length > 0 || argumentList.length === 0) {
+    for (const option of unknownOptions) {
+      process.stderr.write(`Unknown option: ${option}\n`);
+    }
+    process.stderr.write(USAGE);
+    exitCode = EXIT_CODES.usage;
+  } else {
+    exitCode = await lookUpAddresses(argumentList);
   }
-}
+
+  return exitCode;
+};
+
+process.stdout.on('error', (error) => {
+  if (/** @type {NodeJS.ErrnoException} */ (error).code !== 'EPIPE') {
+    throw error;
+  }
+  // Nothing more can reach a closed pipe, so exiting is the only option here (docs/cli.md)
+  process.exit(EXIT_CODE_BROKEN_PIPE);
+});
+
+process.exitCode = await main(process.argv.slice(2));

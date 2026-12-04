@@ -1,8 +1,5 @@
-/**
- * private.js
- */
-
-export default {
+/** @type {import('../types.js').Provider} */
+export const privateProvider = {
   name: 'Private',
   testAddresses: ['127.0.0.1', '192.168.0.20', '192.168.100.20', '10.1.2.3', '::1'],
   ipv4: {

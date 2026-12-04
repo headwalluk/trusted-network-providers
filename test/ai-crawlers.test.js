@@ -13,10 +13,10 @@
 
 import { jest, describe, test, expect, beforeEach } from '@jest/globals';
 import trustedProviders from '../src/index.js';
-import applebot from '../src/providers/applebot.js';
-import gptbot from '../src/providers/gptbot.js';
-import oaiSearchbot from '../src/providers/oai-searchbot.js';
-import chatgptUser from '../src/providers/chatgpt-user.js';
+import { applebotProvider as applebot } from '../src/providers/applebot.js';
+import { gptbotProvider as gptbot } from '../src/providers/gptbot.js';
+import { oaiSearchbotProvider as oaiSearchbot } from '../src/providers/oai-searchbot.js';
+import { chatgptUserProvider as chatgptUser } from '../src/providers/chatgpt-user.js';
 
 // Store original fetch
 const originalFetch = global.fetch;

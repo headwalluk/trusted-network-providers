@@ -1,39 +1,14 @@
-/**
- * stripe-api.js
- */
+/** Stripe API source addresses, fetched at reload. */
 
-import { fetchJSON } from '../utils/secure-http-client.js';
-import logger from '../utils/logger.js';
-import { replaceProviderData, snapshotFromAddressList } from '../utils/provider-data.js';
+import { loadStripeAddresses } from '../utils/stripe-feed.js';
 
 const STRIPE_ADDRESSES_URL = 'https://stripe.com/files/ips/ips_api.json';
 
-const self = {
+/** @type {import('../types.js').Provider} */
+export const stripeApiProvider = {
   name: 'Stripe API',
   reload: async () => {
-    try {
-      // Structure verification function for Stripe API response
-      const verifyStructure = (data) => {
-        return (
-          data &&
-          data.API &&
-          Array.isArray(data.API) &&
-          data.API.length > 0 &&
-          data.API.every((ip) => typeof ip === 'string' && ip.match(/^\d+\.\d+\.\d+\.\d+$/))
-        );
-      };
-
-      const data = await fetchJSON(STRIPE_ADDRESSES_URL, { verifyStructure });
-
-      if (data && data.API && Array.isArray(data.API)) {
-        replaceProviderData(self, snapshotFromAddressList(data.API));
-      } else {
-        throw new Error('Invalid response format from Stripe API');
-      }
-    } catch (error) {
-      logger.error(`Failed to reload Stripe API IPs: ${error.message}`);
-      throw error;
-    }
+    await loadStripeAddresses(stripeApiProvider, STRIPE_ADDRESSES_URL, 'API');
   },
   testAddresses: ['34.237.253.141'],
   ipv4: {
@@ -45,5 +20,3 @@ const self = {
     ranges: [],
   },
 };
-
-export default self;

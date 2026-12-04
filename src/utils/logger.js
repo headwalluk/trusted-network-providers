@@ -1,121 +1,87 @@
 /**
- * Configurable logging abstraction for trusted-network-providers
- *
- * Replaces bare console.log/error/warn calls with a structured logger
- * that can be configured at runtime.
- *
- * Log levels (in order of severity):
- * - silent: No output
- * - error: Only errors
- * - warn: Errors and warnings
- * - info: Errors, warnings, and informational messages
- * - debug: All messages including debug output
- *
- * @module utils/logger
+ * The library's logger: console output gated by a runtime level. 'silent' mutes everything,
+ * including errors, so a host application decides what reaches its output (see CLAUDE.md).
  */
 
-const LOG_LEVELS = {
+/** Level names mapped to severity; a message is written when its severity is at or below the current level. */
+export const LOG_LEVELS = Object.freeze({
   silent: 0,
   error: 1,
   warn: 2,
   info: 3,
   debug: 4,
-};
+});
 
-let currentLevel = LOG_LEVELS.error; // Default: only show errors
+/** @typedef {keyof typeof LOG_LEVELS} LogLevel */
+
+const DEFAULT_LOG_LEVEL = 'error';
+
+/** @type {number} */
+let currentLevel = LOG_LEVELS[DEFAULT_LOG_LEVEL];
 
 /**
- * Set the logging level
- *
- * @param {string} level - One of: 'silent', 'error', 'warn', 'info', 'debug'
- * @throws {Error} If level is invalid
- *
- * @example
- * logger.setLevel('info'); // Show errors, warnings, and info
- * logger.setLevel('silent'); // Suppress all output
+ * True when a string is one of the LOG_LEVELS names.
+ * @param {unknown} level
+ * @returns {level is LogLevel}
+ */
+const isLogLevel = (level) => typeof level === 'string' && Object.hasOwn(LOG_LEVELS, level);
+
+/**
+ * Sets the logging level; throws on an unknown level.
+ * @param {string} level - One of 'silent', 'error', 'warn', 'info', 'debug'
  */
 export const setLevel = (level) => {
-  if (!Object.hasOwn(LOG_LEVELS, level)) {
+  if (!isLogLevel(level)) {
     throw new Error(`Invalid log level: ${level}. Must be one of: ${Object.keys(LOG_LEVELS).join(', ')}`);
   }
   currentLevel = LOG_LEVELS[level];
 };
 
 /**
- * Get the current logging level
- *
- * @returns {string} Current log level name
- *
- * @example
- * const level = logger.getLevel();
- * console.log(level); // 'error'
+ * Returns the current logging level's name.
+ * @returns {LogLevel}
  */
 export const getLevel = () => {
-  return Object.keys(LOG_LEVELS).find((key) => LOG_LEVELS[key] === currentLevel);
+  const levelNames = /** @type {LogLevel[]} */ (Object.keys(LOG_LEVELS));
+  return levelNames.find((name) => LOG_LEVELS[name] === currentLevel) ?? DEFAULT_LOG_LEVEL;
 };
 
 /**
- * Log an error message
- *
- * @param {...*} args - Arguments to log
- *
- * @example
- * logger.error('Failed to reload provider:', error);
+ * Writes to stderr at level 'error' and above.
+ * @param {...unknown} parts
  */
-export const error = (...args) => {
+export const error = (...parts) => {
   if (currentLevel >= LOG_LEVELS.error) {
-    console.error(...args);
+    console.error(...parts);
   }
 };
 
 /**
- * Log a warning message
- *
- * @param {...*} args - Arguments to log
- *
- * @example
- * logger.warn('Provider is stale:', providerName);
+ * Writes to stderr at level 'warn' and above.
+ * @param {...unknown} parts
  */
-export const warn = (...args) => {
+export const warn = (...parts) => {
   if (currentLevel >= LOG_LEVELS.warn) {
-    console.warn(...args);
+    console.warn(...parts);
   }
 };
 
 /**
- * Log an informational message
- *
- * @param {...*} args - Arguments to log
- *
- * @example
- * logger.info('Provider reloaded successfully:', providerName);
+ * Writes to stdout at level 'info' and above.
+ * @param {...unknown} parts
  */
-export const info = (...args) => {
+export const info = (...parts) => {
   if (currentLevel >= LOG_LEVELS.info) {
-    console.log(...args);
+    console.log(...parts);
   }
 };
 
 /**
- * Log a debug message
- *
- * @param {...*} args - Arguments to log
- *
- * @example
- * logger.debug('Checking IP:', ipAddress);
+ * Writes to stdout at level 'debug'.
+ * @param {...unknown} parts
  */
-export const debug = (...args) => {
+export const debug = (...parts) => {
   if (currentLevel >= LOG_LEVELS.debug) {
-    console.debug(...args);
+    console.debug(...parts);
   }
-};
-
-export default {
-  setLevel,
-  getLevel,
-  error,
-  warn,
-  info,
-  debug,
-  LOG_LEVELS,
 };

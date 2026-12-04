@@ -1,88 +1,97 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+Repository: public
 
-## Project Overview
+House style: the headwall-node-ts skill. This file holds only what is specific to
+trusted-network-providers.
 
-A Node.js library (`@headwall/trusted-network-providers`) for identifying IP addresses belonging to trusted network providers (Googlebot, Stripe, Cloudflare, PayPal, etc.). Used for firewall whitelisting, rate-limit bypassing, and traffic classification. Published on npm as an ES module (v2.0.0+).
+## Project tracking
+
+This repo is tracked in HISP Projects, project 27. Use the `hisp-projects` skill: read the
+bundle at the start of a session, keep items ticked as work lands, and edit planning pages in
+HISP rather than in files. `dev-notes/` is retired.
+
+## What this is
+
+`@headwall/trusted-network-providers`: a published npm library (plus the `trusted-lookup` CLI)
+that identifies IP addresses belonging to trusted network providers (Googlebot, Stripe,
+Cloudflare, PayPal, ...). Used for firewall whitelisting, rate-limit bypassing and traffic
+classification. ES modules, Node ≥ 22. One runtime dependency: `ipaddr.js`.
+
+It is a library, not a service: no config module, no environment variables. Settings arrive
+through the API (`setLogLevel`, `setResultCacheTTL`, ...).
 
 ## Commands
 
-```bash
-# Install dependencies
-npm install
-
-# Run full test suite (requires --experimental-vm-modules for Jest ESM support)
-npm test
-
-# Run a single test file
-node --experimental-vm-modules node_modules/jest/bin/jest.js test/lru-cache.test.js
-
-# Lint
-npm run lint
-npm run lint:fix
-
-# Format
-npm run format
-npm run format:check
-
-# CLI lookup tool (ad-hoc IP check)
-npm run lookup -- <ip-address>
-
-# Update bundled IP assets from external sources
-./scripts/update-assets.sh
-```
+- `npm run check`: typecheck, lint, format check, Jest and the lint-rule tests. Must pass before
+  work is called done
+- `npm run test:jest -- test/lru-cache.test.js`: one Jest file
+- `npm run lint:fix`, `npm run format`
+- `npm run build:types`: `.d.ts` into `types/` (gitignored; run by `prepublishOnly`)
+- `npm run lookup -- <ip>`: the CLI from source
+- `./scripts/update-assets.sh`: refresh bundled IP feeds (see Regular maintenance)
 
 ## Architecture
 
-**ES modules throughout** (`"type": "module"` in package.json). Use `import`/`export`, not `require`.
+Full detail: [docs/development.md](docs/development.md).
 
-### Core (`src/index.js`)
+- `src/index.js`: the singleton `trustedProviders` (named export, plus the default export).
+  Provider registry, lifecycle EventEmitter, state per provider (ready/loading/error/stale), LRU
+  cache of parsed CIDRs, TTL+LRU cache of lookup results. Lookups are synchronous: canonicalise,
+  then scan providers in registration order, exact addresses then ranges; first match wins
+- `src/providers/*.js`: one provider per file, exported by name (`googlebotProvider`). Types:
+  static, bundled asset (`src/assets/` + `checksums.json`), HTTP API (`stripe-*`), DNS/SPF
+  (`google-workspace`, `mailgun`). To add one: create the file, import it into
+  `defaultProviders` in `src/index.js`, include `testAddresses`, add a row to `docs/providers.md`
+- Reloads build a full snapshot and install it with `replaceProviderData()`
+  (`src/utils/provider-data.js`); a failed reload keeps the previous data
+- `src/types.js` holds the JSDoc typedefs; `tsc` checks `src/` and `bin/` (`checkJs`, strict)
 
-Singleton object with an EventEmitter for lifecycle events. Manages a provider registry, two-tier caching (LRU for parsed CIDR ranges, TTL+LRU for lookup results), and provider state machine (ready/loading/error/stale). IP lookups are synchronous after initial load: linear scan through providers, exact-match first, then CIDR range matching via `ipaddr.js`.
+Public API documentation: [docs/api.md](docs/api.md). CLI and exit codes: [docs/cli.md](docs/cli.md).
 
-### Provider System (`src/providers/`)
+## Design choices
 
-Each provider is a module exporting `{ name, testAddresses, reload?, ipv4: { addresses, ranges }, ipv6: { addresses, ranges } }`. Four provider types:
+Differ from the skill's defaults deliberately:
 
-- **Static**: Hardcoded ranges, no `reload` (e.g., `private.js`, `cloudflare.js`)
-- **Bundled asset**: Loads from `src/assets/*.json` with checksum verification (e.g., `googlebot.js`, `bunnynet.js`)
-- **HTTP API**: Fetches from external APIs via `secure-http-client.js` (e.g., `stripe-api.js`)
-- **DNS/SPF**: Resolves SPF records via `spf-analyser.js` (`google-workspace.js`, `mailgun.js`)
+- **JavaScript with JSDoc types**, typechecked by `tsc --noEmit` (`allowJs`, `checkJs`, `strict`,
+  `noUncheckedIndexedAccess`) rather than TypeScript source. `src/` ships as-is; declarations are
+  generated into `types/` at publish time
+- **Jest** (existing runner), with `--experimental-vm-modules`
+- **Prettier** formats; it owns whitespace, quotes and semicolons
+- **`trusted-lookup` exit codes:** 0 all trusted, 1 any untrusted, 2 usage, 141 EPIPE. Exit 1 is
+  "untrusted", not the skill's generic "failure", because scripts test it
 
-To add a provider: create file in `src/providers/`, add import and entry to `defaultProviders` array in `src/index.js`, include test addresses.
+## Exceptions to house rules
 
-### Utilities
+- **Default export of `src/index.js`.** Kept alongside the named `trustedProviders` export because
+  every existing consumer imports the default. Remove only in a major release
+- **Logger level `'silent'`, which mutes errors too.** A library must let its host decide what
+  reaches its output (the CLI uses it to keep stdout clean). Levels are
+  `silent | error | warn | info | debug`, default `error`
 
-- `src/utils/secure-http-client.js` - HTTPS-only fetch with timeouts, retries, checksum verification
-- `src/utils/checksum-verifier.js` - SHA-256 verification for bundled JSON assets against `src/assets/checksums.json`
-- `src/spf-analyser.js` - Extracts IPs from DNS SPF records (no DNSSEC validation)
-- `src/lru-cache.js` / `src/ttl-cache.js` - Custom cache implementations
+## Regular maintenance
 
-### Tests (`test/`)
+The bundled-asset providers (Googlebot, Google Special Crawlers, Google User-Triggered Fetchers,
+Bingbot, Applebot, GPTBot, OAI-SearchBot, ChatGPT-User, BunnyNet, FacebookBot) ship IP lists under
+`src/assets/` that drift and must be refreshed monthly and before any release:
+[docs/regular-maintenance.md](docs/regular-maintenance.md). Runtime providers (Stripe, Google
+Workspace and Mailgun SPF) self-refresh.
 
-Jest with ESM support. Tests organized by concern: unit tests, integration tests, provider tests, edge cases, performance, lifecycle events. Test files use `.test.js` suffix.
+`scripts/update-assets.sh` stages downloads, validates them, writes back only changed files,
+regenerates `src/assets/checksums.json`, and reports by exit code: `0` no change, `10` assets
+changed, `1` error (nothing written).
 
-## Regular Maintenance
+When asked to run maintenance:
 
-The bundled-asset providers (Googlebot, Google Special Crawlers, Google User-Triggered Fetchers, Bingbot, Applebot, GPTBot, OAI-SearchBot, ChatGPT-User, BunnyNet, FacebookBot) ship IP lists under `src/assets/` that drift over time and must be refreshed periodically — monthly, and before any release. See [docs/regular-maintenance.md](docs/regular-maintenance.md) for the full guide. Runtime providers (Stripe, Google Workspace SPF) self-refresh and need no maintenance.
-
-`scripts/update-assets.sh` is deterministic: it stages downloads, validates them, writes back only files that actually changed, regenerates `src/assets/checksums.json`, and reports via exit code — `0` = no change, `10` = assets changed, `1` = error (nothing written).
-
-When asked to run maintenance, execute this loop:
-
-1. Run `./scripts/update-assets.sh` and read its exit code + summary block.
-2. **Exit 0** — report "no changes" and stop. Nothing to commit.
-3. **Exit 1** — report the failure; do not commit. Nothing was written.
-4. **Exit 10** — assets changed:
-   - Review `git diff src/assets/`; sanity-check the counts (plausible deltas, not a collapse to near-zero).
+1. Run `./scripts/update-assets.sh` and read its exit code and summary block.
+2. **Exit 0:** report "no changes" and stop.
+3. **Exit 1:** report the failure; do not commit. Nothing was written.
+4. **Exit 10:** assets changed:
+   - Review `git diff src/assets/`; sanity-check the counts (plausible deltas, not a collapse).
    - **Patch-bump** `package.json` (asset refreshes are data-only, e.g. `2.1.0` → `2.1.1`).
-   - Prepend a dated `CHANGELOG.md` entry naming the changed assets and their count deltas.
-   - Commit and tag (Paul runs `npm publish` himself — do not publish).
+   - Add a dated `CHANGELOG.md` entry naming the changed assets and their count deltas.
+   - Commit and tag. Paul runs `npm publish` himself; never publish.
 
-## Style
+## Commits
 
-- Single quotes, semicolons required, 2-space indent
-- Arrow functions for callbacks; `const`/`let` only (no `var`)
-- Prettier + ESLint (flat config in `eslint.config.js`)
-- Conventional commits: `feat:`, `fix:`, `docs:`, `refactor:`, `test:`, `chore:`
+Conventional commit subjects: `feat:`, `fix:`, `docs:`, `refactor:`, `test:`, `chore:`.

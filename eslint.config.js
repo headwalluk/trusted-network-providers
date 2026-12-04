@@ -1,38 +1,67 @@
-import js from '@eslint/js';
+import javascript from '@eslint/js';
+import house from './tools/eslint-plugin-house/index.js';
+
+const NODE_GLOBALS = Object.fromEntries(
+  [
+    'AbortController',
+    'URL',
+    'Response',
+    'global',
+    'Buffer',
+    'clearInterval',
+    'clearTimeout',
+    'console',
+    'fetch',
+    'performance',
+    'process',
+    'setInterval',
+    'setTimeout',
+  ].map((name) => [name, 'readonly'])
+);
+
+const JEST_GLOBALS = Object.fromEntries(
+  ['afterAll', 'afterEach', 'beforeAll', 'beforeEach', 'describe', 'expect', 'it', 'jest', 'test'].map((name) => [
+    name,
+    'readonly',
+  ])
+);
 
 export default [
-  js.configs.recommended,
+  { ignores: ['node_modules/', 'coverage/', 'types/', 'src/assets/', '.hisp/'] },
+  javascript.configs.recommended,
   {
-    files: ['**/*.js'],
+    files: ['**/*.js', '**/*.mjs'],
     languageOptions: {
       ecmaVersion: 'latest',
       sourceType: 'module',
-      globals: {
-        console: 'readonly',
-        process: 'readonly',
-        Buffer: 'readonly',
-        setTimeout: 'readonly',
-        setInterval: 'readonly',
-        clearTimeout: 'readonly',
-        clearInterval: 'readonly',
-        fetch: 'readonly',
-        AbortController: 'readonly',
-      },
+      globals: NODE_GLOBALS,
     },
-    // Whitespace, quotes, semicolons and trailing commas are Prettier's, not
-    // ESLint's: the equivalent core rules are deprecated as of ESLint 10 and
-    // `npm run format:check` already enforces .prettierrc.json in CI.
+    plugins: { house },
+    // Whitespace, quotes, semicolons and trailing commas are Prettier's (npm run format:check).
     rules: {
-      'no-console': 'off',
-      'no-unused-vars': ['warn', { argsIgnorePattern: '^_' }],
-      'prefer-const': 'warn',
+      'id-length': ['error', { min: 2, properties: 'never' }],
+      'no-empty': ['error', { allowEmptyCatch: false }],
+      'house/no-swallowed-catch': 'error',
+      'house/no-return-in-loop': 'error',
+      'house/no-foreach-return': 'error',
+      'no-restricted-properties': [
+        'error',
+        {
+          object: 'process',
+          property: 'env',
+          message: 'This library takes no environment configuration; pass settings through the API.',
+        },
+      ],
+      'no-unused-vars': ['error', { argsIgnorePattern: '^unused' }],
+      'prefer-const': 'error',
       'no-var': 'error',
-      eqeqeq: ['warn', 'smart'],
-      curly: ['warn', 'all'],
-      'prefer-arrow-callback': 'warn',
+      eqeqeq: ['error', 'smart'],
+      curly: ['error', 'all'],
+      'prefer-arrow-callback': 'error',
     },
   },
   {
-    ignores: ['node_modules/**', 'dist/**', 'src/assets/*.json'],
+    files: ['test/**/*.js'],
+    languageOptions: { globals: JEST_GLOBALS },
   },
 ];

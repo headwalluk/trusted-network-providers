@@ -1,5 +1,49 @@
 # Changelog for @headwall/trusted-network-providers
 
+All notable changes are listed here. From 3.5.0 the format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
+[semantic versioning](https://semver.org/).
+
+## [Unreleased]
+
+## [3.5.0] - 2026-12-04
+
+Brings the codebase up to the house style used across Headwall's Node projects.
+No change to lookup behaviour; one change to the CLI's exit codes.
+
+### Added
+
+- **Named export:** `import { trustedProviders } from '@headwall/trusted-network-providers'`.
+  The default export is the same object and remains supported.
+- **TypeScript declarations** ship with the package (`types/index.d.ts`), including
+  `Provider`, `ProviderInput`, `ProviderStatus` and typed lifecycle event payloads.
+- `trusted-lookup --help` and `--version`.
+
+### Changed
+
+- **`trusted-lookup` exits 2 on a usage error** (no addresses, or an unknown
+  option); previously 1, the same as "not trusted". Exit 1 now means only that an
+  address is untrusted. The "Loading providers..." progress line goes to stderr,
+  so stdout carries only results, and colour is used only on a terminal.
+- Documentation reorganised by audience under `docs/` (`getting-started.md`,
+  `api.md`, `cli.md`, `development.md`); the README is now an introduction and
+  index.
+
+### Development
+
+- House lint rules (no return inside loops, no swallowed catches, descriptive
+  identifiers, no `process.env`), JSDoc types checked by `tsc` under `strict`,
+  and `npm run check` as the single gate, also run in CI.
+- Internal modules use named exports. Deep imports of `src/providers/*`,
+  `src/spf-analyser.js` and `src/utils/logger.js`, which the package `exports` map
+  never exposed, have changed shape.
+
+### Security
+
+- `npm audit --omit=dev` is clean. A dev-only advisory in `cross-spawn`
+  (via ESLint and Jest; Windows-only command injection) is open: the fixed
+  release is under a week old and is picked up in a later release.
+
 ## 3.4.0 :: 2026-11-14
 
 Fixes from a code review of 3.3.1. The theme: a lookup must never return a
@@ -608,7 +652,7 @@ were unchanged (identical prefix sets). Checksum manifest regenerated.
   returning 403), which then blocked the Gmail image proxy and broke newsletter
   images in Gmail. The ranges don't overlap the Googlebot or Google Special
   Crawlers providers (those cover the crawler half of `66.249.64.0/19`); this is
-  genuinely new coverage. See `dev-notes/08-milestone-8-google-user-fetchers.md`.
+  genuinely new coverage. See `docs/providers.md`.
 
 - Wired into `defaultProviders`, `update-assets.sh`, and `checksums.json`; docs
   (`README.md`, `docs/providers.md`, `docs/regular-maintenance.md`, `CLAUDE.md`)
@@ -735,7 +779,6 @@ Bingbot and FacebookBot IPv4 were unchanged. Checksum manifest regenerated.
   - **192x speedup** for warm cache vs cold cache (30.5ms → 0.16ms for 15 IP lookups)
   - **1,394x speedup** for repeated lookups of the same IP (2.3ms → 0.0016ms)
   - Automatic invalidation on `reloadAll()` and `deleteProvider()`
-  - See [dev-notes/05-milestone-5-performance.md](dev-notes/05-milestone-5-performance.md) for detailed profiling
 
 ### 🛠️ Code Quality & Modernisation
 
@@ -769,7 +812,6 @@ Bingbot and FacebookBot IPv4 were unchanged. Checksum manifest regenerated.
 
 - **New Files**:
   - [docs/migration-v1-to-v2.md](docs/migration-v1-to-v2.md) — Comprehensive migration guide
-  - [dev-notes/05-milestone-5-performance.md](dev-notes/05-milestone-5-performance.md) — Performance profiling and analysis
 - **Updated Files**:
   - README.md — Updated for ESM imports, new lifecycle APIs, and events
   - docs/security.md — Updated security considerations for v2.0

@@ -1,8 +1,5 @@
-/**
- * outlook.js
- */
-
-export default {
+/** @type {import('../types.js').Provider} */
+export const outlookProvider = {
   name: 'MS Outlook',
   ipv4: {
     addresses: [],

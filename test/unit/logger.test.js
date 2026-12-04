@@ -3,7 +3,7 @@
  */
 
 import { jest } from '@jest/globals';
-import logger from '../../src/utils/logger.js';
+import * as logger from '../../src/utils/logger.js';
 
 describe('Logger', () => {
   // Store original console methods

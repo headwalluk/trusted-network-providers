@@ -1,8 +1,5 @@
-/**
- * get-terms.js
- */
-
-export default {
+/** @type {import('../types.js').Provider} */
+export const getTermsProvider = {
   name: 'GetTerms',
   testAddresses: ['170.64.182.39'],
   ipv4: {

@@ -1,8 +1,5 @@
-/**
- * semrush.js
- */
-
-export default {
+/** @type {import('../types.js').Provider} */
+export const semrushProvider = {
   name: 'SemrushBot',
   testAddresses: ['85.208.98.53'],
   ipv4: {

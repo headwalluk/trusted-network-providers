@@ -1,14 +1,17 @@
 /**
- * provider-data.js
- *
- * Builds, validates and installs provider IP data. A reload builds a complete
- * snapshot first and installs it in one synchronous step, so a failed reload
- * leaves the previous data untouched rather than empty or half-replaced.
+ * Builds, validates and installs provider IP data. A reload builds a complete snapshot, then
+ * installs it in one synchronous step (docs/development.md#reload-integrity).
  */
+
+/** @import { IpFamily, IpPool, IpSnapshot, Provider } from '../types.js' */
 
 import ipaddr from 'ipaddr.js';
 
+/** @type {readonly IpFamily[]} */
 const IP_FAMILIES = ['ipv4', 'ipv6'];
+
+/** @type {readonly (keyof IpPool)[]} */
+const POOL_LISTS = ['addresses', 'ranges'];
 
 // Maximum combined addresses and ranges per provider
 const MAX_ENTRIES_PER_PROVIDER = 10000;
@@ -16,20 +19,31 @@ const MAX_ENTRIES_PER_PROVIDER = 10000;
 // Problems listed individually in an error message before the rest are counted
 const MAX_REPORTED_PROBLEMS = 10;
 
+/** @type {Set<(provider: Provider) => void>} */
 const dataReplacedListeners = new Set();
 
-/** Registers a callback that runs after any provider's data is replaced. */
+/**
+ * Registers a callback that runs after any provider's data is replaced.
+ * @param {(provider: Provider) => void} listener
+ */
 const onProviderDataReplaced = (listener) => {
   dataReplacedListeners.add(listener);
 };
 
-/** Returns an empty snapshot: both families, no addresses, no ranges. */
+/**
+ * Returns an empty snapshot: both families, no addresses, no ranges.
+ * @returns {IpSnapshot}
+ */
 const createEmptySnapshot = () => ({
   ipv4: { addresses: [], ranges: [] },
   ipv6: { addresses: [], ranges: [] },
 });
 
-/** Returns the family ('ipv4' | 'ipv6') of an address string, or null if it does not parse. */
+/**
+ * Returns the family of an address string, or null if it does not parse.
+ * @param {unknown} address
+ * @returns {IpFamily | null}
+ */
 const addressFamily = (address) => {
   let family = null;
   if (typeof address === 'string' && ipaddr.isValid(address)) {
@@ -38,7 +52,11 @@ const addressFamily = (address) => {
   return family;
 };
 
-/** Returns the family of a CIDR string, or null if it is not a valid CIDR. */
+/**
+ * Returns the family of a CIDR string, or null if it is not a valid CIDR.
+ * @param {unknown} range
+ * @returns {IpFamily | null}
+ */
 const rangeFamily = (range) => {
   let family = null;
   if (typeof range === 'string' && ipaddr.isValidCIDR(range)) {
@@ -47,27 +65,35 @@ const rangeFamily = (range) => {
   return family;
 };
 
-/** Lists every structural, syntax and family problem in a snapshot. */
+/**
+ * Lists every structural, syntax and family problem in a snapshot.
+ * @param {unknown} snapshot
+ * @returns {{ problems: string[], entryCount: number }}
+ */
 const findSnapshotProblems = (snapshot) => {
+  /** @type {string[]} */
   const problems = [];
+  /** @type {Partial<Record<IpFamily, unknown>>} */
+  const families = typeof snapshot === 'object' && snapshot !== null ? snapshot : {};
   let entryCount = 0;
 
   for (const family of IP_FAMILIES) {
-    const pool = snapshot?.[family];
+    const pool = /** @type {Partial<Record<keyof IpPool, unknown>> | undefined} */ (families[family]);
     if (!pool || typeof pool !== 'object') {
       problems.push(`${family}: missing`);
       continue;
     }
 
-    for (const listName of ['addresses', 'ranges']) {
-      if (!Array.isArray(pool[listName])) {
+    for (const listName of POOL_LISTS) {
+      const entries = pool[listName];
+      if (!Array.isArray(entries)) {
         problems.push(`${family}.${listName}: not an array`);
         continue;
       }
 
-      entryCount += pool[listName].length;
+      entryCount += entries.length;
       const familyOf = listName === 'addresses' ? addressFamily : rangeFamily;
-      for (const entry of pool[listName]) {
+      for (const entry of entries) {
         const entryFamily = familyOf(entry);
         if (entryFamily === null) {
           problems.push(`${family}.${listName}: invalid entry ${JSON.stringify(entry)}`);
@@ -85,14 +111,24 @@ const findSnapshotProblems = (snapshot) => {
   return { problems, entryCount };
 };
 
-/** Formats a problem list for an error message, truncating long lists. */
+/**
+ * Formats a problem list for an error message, truncating long lists.
+ * @param {string[]} problems
+ * @returns {string}
+ */
 const describeProblems = (problems) => {
   const shown = problems.slice(0, MAX_REPORTED_PROBLEMS).join('; ');
   const hiddenCount = problems.length - MAX_REPORTED_PROBLEMS;
   return hiddenCount > 0 ? `${shown}; and ${hiddenCount} more` : shown;
 };
 
-/** Throws, listing every problem, unless the snapshot is valid (and non-empty when required). */
+/**
+ * Throws, listing every problem, unless the snapshot is valid (and non-empty when required).
+ * @param {string} providerName
+ * @param {unknown} snapshot
+ * @param {{ requireData?: boolean }} [options]
+ * @returns {asserts snapshot is IpSnapshot}
+ */
 const validateSnapshot = (providerName, snapshot, { requireData = true } = {}) => {
   const { problems, entryCount } = findSnapshotProblems(snapshot);
 
@@ -106,9 +142,10 @@ const validateSnapshot = (providerName, snapshot, { requireData = true } = {}) =
 };
 
 /**
- * Validates a snapshot, then copies it into the provider's existing arrays in
- * one synchronous step and notifies listeners. Throws without touching the
- * provider if the snapshot is invalid.
+ * Validates a snapshot, then copies it into the provider's arrays in place and notifies listeners.
+ * @param {Provider} provider
+ * @param {unknown} snapshot
+ * @param {{ requireData?: boolean }} [options]
  */
 const replaceProviderData = (provider, snapshot, options = {}) => {
   validateSnapshot(provider.name, snapshot, options);
@@ -118,7 +155,7 @@ const replaceProviderData = (provider, snapshot, options = {}) => {
       provider[family] = { addresses: [], ranges: [] };
     }
 
-    for (const listName of ['addresses', 'ranges']) {
+    for (const listName of POOL_LISTS) {
       if (!Array.isArray(provider[family][listName])) {
         provider[family][listName] = [];
       }
@@ -137,16 +174,23 @@ const replaceProviderData = (provider, snapshot, options = {}) => {
   }
 };
 
-/** Builds a snapshot from a Google-style `prefixes` array of { ipv4Prefix } / { ipv6Prefix } objects. */
+/**
+ * Builds a snapshot from a Google-style `prefixes` array of { ipv4Prefix } / { ipv6Prefix } objects.
+ * @param {unknown} prefixes
+ * @returns {IpSnapshot}
+ */
 const snapshotFromPrefixes = (prefixes) => {
   if (!Array.isArray(prefixes)) {
     throw new Error('Expected a "prefixes" array');
   }
 
   const snapshot = createEmptySnapshot();
+  /** @type {string[]} */
   const problems = [];
 
-  for (const [entryIndex, entry] of prefixes.entries()) {
+  for (const [entryIndex, entry] of /** @type {{ ipv4Prefix?: string, ipv6Prefix?: string }[]} */ (
+    prefixes
+  ).entries()) {
     const hasPrefix = entry?.ipv4Prefix !== undefined || entry?.ipv6Prefix !== undefined;
     if (!entry || typeof entry !== 'object' || !hasPrefix) {
       problems.push(`prefixes[${entryIndex}]: no ipv4Prefix or ipv6Prefix`);
@@ -169,18 +213,23 @@ const snapshotFromPrefixes = (prefixes) => {
   return snapshot;
 };
 
-/** Builds a snapshot from a flat array of exact addresses of either family. */
+/**
+ * Builds a snapshot from a flat array of exact addresses of either family.
+ * @param {unknown} addresses
+ * @returns {IpSnapshot}
+ */
 const snapshotFromAddressList = (addresses) => {
   if (!Array.isArray(addresses)) {
     throw new Error('Expected an array of addresses');
   }
 
   const snapshot = createEmptySnapshot();
+  /** @type {string[]} */
   const problems = [];
 
   for (const address of addresses) {
     const family = addressFamily(address);
-    if (family === null) {
+    if (family === null || typeof address !== 'string') {
       problems.push(`invalid address ${JSON.stringify(address)}`);
     } else {
       snapshot[family].addresses.push(address);
@@ -194,7 +243,11 @@ const snapshotFromAddressList = (addresses) => {
   return snapshot;
 };
 
-/** Returns the non-blank, trimmed lines of a text asset. */
+/**
+ * Returns the non-blank, trimmed lines of a text asset.
+ * @param {string} text
+ * @returns {string[]}
+ */
 const nonBlankLines = (text) =>
   text
     .split('\n')
